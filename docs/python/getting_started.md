@@ -90,9 +90,8 @@ def on_value(value: int) -> None:
 mirror.events.value.connect(on_value)
 ```
 
-Callbacks run on SpiriSynq's network thread, not your main thread. Keep them short, and hand
-heavy work to your own thread or event loop. See
-[Reacting to changes](callbacks.md).
+Callbacks run on the session's thread pool, not your main thread, or on your asyncio loop if you
+give the session one. See [Reacting to changes](callbacks.md#threads-and-asyncio).
 
 ## Knowing whether the owner is there
 

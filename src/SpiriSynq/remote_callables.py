@@ -19,6 +19,7 @@ from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any, overload
 
 from SpiriSynq import _core
+from SpiriSynq.session import _running_loop
 from SpiriSynq.values import BadValue, from_value, hints_of, to_value
 
 if TYPE_CHECKING:
@@ -186,6 +187,7 @@ class RemoteMethod:
             self.is_generator = inspect.isgeneratorfunction(func) or inspect.isasyncgenfunction(
                 func
             )
+        self.is_async = inspect.iscoroutinefunction(func) or inspect.isasyncgenfunction(func)
 
     # The hooks: `@m.before_call` and `@m.after_call` keep the attribute bound to `m`.
     def before_call(self, func: Callable) -> RemoteMethod:
@@ -249,12 +251,8 @@ class RemoteMethod:
         try:
             kwargs = self._owner_args(obj, call)
             if self.raw:
-                query = _query(call)
-                replies = self.func(obj, query, **kwargs)
-                for reply in _iterate(replies):
-                    if not isinstance(reply, Reply):
-                        raise TypeError(f"a raw remote method yields Replies, not {reply!r}")
-                    node.reply_raw(call.query, reply._sample())
+                for reply in _iterate(self.func(obj, _query(call), **kwargs)):
+                    _reply_raw(node, call, reply)
             elif self.is_generator:
                 for value in _iterate(self.func(obj, **kwargs)):
                     node.reply(call.query, to_value(value))
@@ -265,9 +263,24 @@ class RemoteMethod:
                 node.reply(call.query, to_value(result))
             node.finish(call.query)
         except Exception as e:
-            # The object may have closed meanwhile, or the node.
-            with contextlib.suppress(_core.SynqError):
-                node.reply_error(call.query, type(e).__name__, str(e))
+            _reply_error(node, call, e)
+
+    async def aserve(self, obj: SyncableObject, call: _core.Call) -> None:
+        """Answer one incoming call to an `async def` method, on the session's loop."""
+        node = obj.synq_session.node
+        try:
+            kwargs = self._owner_args(obj, call)
+            if self.raw:
+                async for reply in self.func(obj, _query(call), **kwargs):
+                    _reply_raw(node, call, reply)
+            elif self.is_generator:
+                async for value in self.func(obj, **kwargs):
+                    node.reply(call.query, to_value(value))
+            else:
+                node.reply(call.query, to_value(await self.func(obj, **kwargs)))
+            node.finish(call.query)
+        except Exception as e:
+            _reply_error(node, call, e)
 
     def _owner_args(self, obj, call: _core.Call) -> dict[str, Any]:
         sig = inspect.signature(self.func)
@@ -302,6 +315,18 @@ class RemoteMethod:
         if inspect.iscoroutine(result):
             return run_sync(result)
         return result
+
+
+def _reply_raw(node, call: _core.Call, reply) -> None:
+    if not isinstance(reply, Reply):
+        raise TypeError(f"a raw remote method yields Replies, not {reply!r}")
+    node.reply_raw(call.query, reply._sample())
+
+
+def _reply_error(node, call: _core.Call, error: Exception) -> None:
+    # The object may have closed meanwhile, or the node.
+    with contextlib.suppress(_core.SynqError):
+        node.reply_error(call.query, type(error).__name__, str(error))
 
 
 def _yielded(hint) -> Any:
@@ -349,7 +374,8 @@ _loop_lock = threading.Lock()
 
 
 def hook_loop() -> asyncio.AbstractEventLoop:
-    """An event loop on a thread of its own, for the async hooks of blocking calls."""
+    """An event loop on a thread of its own, for the async hooks of blocking calls made on a
+    thread already running an event loop."""
     global _loop
     with _loop_lock:
         if _loop is None:
@@ -359,12 +385,23 @@ def hook_loop() -> asyncio.AbstractEventLoop:
 
 
 def run_sync(coroutine):
-    """Run a coroutine to the end, from code that isn't async."""
-    return asyncio.run_coroutine_threadsafe(coroutine, hook_loop()).result()
+    """Run a coroutine to the end, from code that isn't async: on this thread, in an event loop
+    of its own, unless this thread is running one already."""
+    if _running_loop() is not None:
+        return asyncio.run_coroutine_threadsafe(coroutine, hook_loop()).result()
+    loop = asyncio.new_event_loop()
+    try:
+        return loop.run_until_complete(coroutine)
+    finally:
+        loop.close()
 
 
 def iterate_sync(agen) -> Iterator:
-    """An async generator's values, from code that isn't async."""
+    """An async generator's values, from code that isn't async: on the thread iterating, as
+    `run_sync` runs a coroutine."""
+    if _running_loop() is None:
+        yield from _iterate(agen)
+        return
     loop = hook_loop()
     try:
         while True:

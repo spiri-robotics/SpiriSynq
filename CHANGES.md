@@ -1,5 +1,26 @@
 # Changelog
 
+## Unreleased
+
+### Features
+
+- **Callbacks off the network thread.** `Session(executor=...)` (by default, a thread pool of
+  the session's own) or `Session(loop=...)` (an asyncio loop) is where field changes, signals and
+  callbacks are delivered. Each object's changes arrive one at a time, in order; different
+  objects' run in parallel on an executor. On a loop, a field changes only between awaits, as in
+  TypeScript, and `async def` remote methods run there too; plain `def` ones run on the
+  executor. SpiriSynq's own threads never run user code, so a slow callback holds up only its
+  own object. This replaces the single network thread, which every callback held up: 20 objects
+  whose handlers take 2 ms each now get about 7,500 changes a second, up from about 450, with
+  trivial handlers as fast as before. A session warns, once, when a field of a loop session is
+  set off its loop. A remote call still runs after the changes that reached the owner before
+  it, and calls still run concurrently. `Session.wait` now takes the object it waits on.
+- **`as_async()` for everything that waits on the network.** `Cls.from_topic.as_async(...)` and
+  `obj.synq_rehydrate.as_async()` await, as remote methods' `as_async()` already did, so loop
+  code needn't block its loop. A blocking call's `before_call` and `after_call` hooks now run on
+  the calling thread, in an event loop of their own, not on a SpiriSynq thread; only a blocking
+  call made on a running loop still sends them to one.
+
 ## v1.0.0rc1
 
 ### Features

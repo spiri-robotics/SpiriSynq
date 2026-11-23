@@ -16,6 +16,7 @@ import threading
 import types
 import typing
 import weakref
+from collections.abc import Callable
 from dataclasses import dataclass, field
 from typing import Any, ClassVar, Self
 
@@ -236,6 +237,47 @@ def _running() -> set:
 # --- the object ---------------------------------------------------------------------------
 
 
+class _with_async:  # noqa: N801 -- used as a decorator
+    """A method that waits on the network: called as is, it blocks; `.as_async(...)` gives an
+    awaitable instead, as for remote methods. `on_class` binds it to the class, as
+    `classmethod` does. Give the async form with `@method.async_form`."""
+
+    def __init__(self, *, on_class: bool = False):
+        self.on_class = on_class
+        self.func: Callable | None = None
+        self.afunc: Callable | None = None
+
+    def __call__(self, func: Callable) -> _with_async:
+        self.func = func
+        functools.update_wrapper(self, func)
+        return self
+
+    def async_form(self, afunc: Callable) -> _with_async:
+        self.afunc = afunc
+        return self
+
+    def __get__(self, obj, owner=None):
+        if obj is None and not self.on_class:
+            return self
+        return _BoundWithAsync(self, owner if self.on_class else obj)
+
+
+class _BoundWithAsync:
+    """A `_with_async` method bound to its object, or its class."""
+
+    def __init__(self, method: _with_async, target):
+        self._method = method
+        self._target = target
+        functools.update_wrapper(self, method.func)
+
+    def __call__(self, *args, **kwargs):
+        return self._method.func(self._target, *args, **kwargs)
+
+    def as_async(self, *args, **kwargs):
+        """An awaitable: waits without blocking the event loop."""
+        return self._method.afunc(self._target, *args, **kwargs)
+
+
 @dataclass
 class SyncableObject:
     """A dataclass whose fields are kept in sync over the network. See the docs, "Objects and
@@ -351,9 +393,9 @@ class SyncableObject:
             self._synq_ready.set()
         self.events.connect(self._synq_on_event)
 
-    @classmethod
+    @_with_async(on_class=True)
     def from_topic(
-        cls,
+        cls,  # noqa: N805 -- bound to the class, as by `classmethod`
         topic: str,
         session: Session | None = None,
         *,
@@ -365,9 +407,36 @@ class SyncableObject:
 
         Waits up to `timeout` seconds (the session's call timeout by default) for the owner's
         state, and raises `TimeoutError` if it doesn't come. With `wait=False`, returns at once:
-        the state arrives when the owner answers.
+        the state arrives when the owner answers. `await Cls.from_topic.as_async(...)` waits
+        without blocking the event loop.
         """
         session = session or current_session.get()
+        obj = cls._synq_mirror(topic, session, follow_links)
+        if wait and not session.wait(obj, obj._synq_ready, timeout or session.call_timeout):
+            obj.close()
+            raise TimeoutError(f"nobody served {topic} in time")
+        return obj
+
+    @from_topic.async_form
+    async def from_topic(
+        cls,  # noqa: N805 -- bound to the class, as by `classmethod`
+        topic: str,
+        session: Session | None = None,
+        *,
+        timeout: float | None = None,
+        wait: bool = True,
+        follow_links: bool = True,
+    ) -> Self:
+        session = session or current_session.get()
+        obj = cls._synq_mirror(topic, session, follow_links)
+        if wait and not await _await_ready(obj, timeout):
+            obj.close()
+            raise TimeoutError(f"nobody served {topic} in time")
+        return obj
+
+    @classmethod
+    def _synq_mirror(cls, topic: str, session: Session, follow_links: bool) -> Self:
+        """A mirror of `topic`, opened: its state arrives when the owner answers."""
         obj = cls.__new__(cls)
         for f in dataclasses.fields(cls):
             if f.default is not dataclasses.MISSING:
@@ -382,9 +451,6 @@ class SyncableObject:
         object.__setattr__(obj, "synq_authoritive", False)
         object.__setattr__(obj, "synq_follow_links", follow_links)
         obj.sync()
-        if wait and not session.wait(obj._synq_ready, timeout or session.call_timeout):
-            obj.close()
-            raise TimeoutError(f"nobody served {topic} in time")
         return obj
 
     # --- state --------------------------------------------------------------------------------
@@ -408,11 +474,21 @@ class SyncableObject:
         key = None if path is None else type(self).synq_key_of(path)
         return self.synq_session.node.has_listeners(self._synq_id, key)
 
+    @_with_async()
     def synq_rehydrate(self, timeout: float | None = None) -> None:
-        """On a mirror: fetch the owner's full state again, and wait for it."""
+        """On a mirror: fetch the owner's full state again, and wait for it.
+        `await obj.synq_rehydrate.as_async()` waits without blocking the event loop."""
+        self._synq_ready.clear()
+        session = self.synq_session
+        session.node.rehydrate(self._synq_id)
+        if not session.wait(self, self._synq_ready, timeout or session.call_timeout):
+            raise TimeoutError(f"nobody served {self.synq_absolute_path} in time")
+
+    @synq_rehydrate.async_form
+    async def synq_rehydrate(self, timeout: float | None = None) -> None:
         self._synq_ready.clear()
         self.synq_session.node.rehydrate(self._synq_id)
-        if not self.synq_session.wait(self._synq_ready, timeout or self.synq_session.call_timeout):
+        if not await _await_ready(self, timeout):
             raise TimeoutError(f"nobody served {self.synq_absolute_path} in time")
 
     def synq_subscribe(self, path: str) -> bool:
@@ -505,6 +581,7 @@ class SyncableObject:
     def _synq_changed(self, path: str, value) -> None:
         mode = _mode(self)
         if mode == NORMAL:
+            self.synq_session.check_on_loop(f"{self.synq_absolute_path}: {path}")
             self._synq_send(path, value)
         elif mode == LOCAL and not _plan(type(self))[path].hooked:
             self.synq_session.node.set_field_local(
@@ -738,6 +815,25 @@ class SyncableObject:
             self.synq_session.node.reply_error(call.query, "LookupError", "no such method")
             return
         method.serve(self, call)
+
+    def _synq_is_async(self, call: _core.Call) -> bool:
+        """Whether the method a call is for is `async def`, or an async generator."""
+        methods, _ = type(self)._synq_member_map()
+        method = methods.get(call.method)
+        return method is not None and method.is_async
+
+    async def _synq_aserve(self, call: _core.Call) -> None:
+        methods, _ = type(self)._synq_member_map()
+        await methods[call.method].aserve(self, call)
+
+
+async def _await_ready(obj: SyncableObject, timeout: float | None) -> bool:
+    """Wait for a mirror's state without blocking the event loop: on a worker thread, which
+    leaves handling the notices to the session (or handles them itself, on an executor)."""
+    session = obj.synq_session
+    return await asyncio.to_thread(
+        session.wait, obj, obj._synq_ready, timeout or session.call_timeout
+    )
 
 
 def _link_class(hint) -> type | None:

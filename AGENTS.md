@@ -15,8 +15,10 @@ with `uv` (`uv.lock` is committed). Generated from the SpiriProjectTemplates cop
   process is measured too).
 - The Rust core: `nix develop .#rust -c make rust-test` runs the cargo tests and `tests/core`,
   and fails below 100% line and function coverage; `make rust-lint` is fmt and clippy. After
-  changing Rust, rebuild the extension with `uvx maturin develop --uv --locked` (in the nix
-  shell) before running the Python tests.
+  changing Rust, rebuild the extension with `uvx maturin develop --uv --locked --release` (in
+  the nix shell; without `--release` the tests run at half speed) before running the Python
+  tests, and run them with `uv run --no-sync`: a plain `uv run` rebuilds it outside the nix
+  shell, where the Rust compiler is too old.
 - Docs: `make docs` (Sphinx, MyST markdown; warnings are errors; build with `-E` after toctree
   changes), `make pdf` for the controlled PDF, `make lint-docs` for prose (Vale).
   `autodoc_mock_imports` stubs the optional `examples` deps (PIL, cv2, nicegui, imagecodecs), so
@@ -70,8 +72,9 @@ with `uv` (`uv.lock` is committed). Generated from the SpiriProjectTemplates cop
 - `rust/`: the core: `spirisynq-core` (the engine, sans I/O), `spirisynq-zenoh` (runs it over
   zenoh), `spirisynq-schema`, `spirisynq-yaml`, `spirisynq-extism` (WASM), and
   `spirisynq-python`, the extension module `SpiriSynq._core`.
-- `src/SpiriSynq/session.py`: `Session` (a `_core.Node`, a pump thread and the "SpiriSynq
-  network" callback thread) and `current_session` (`session.as_default()` for scoped defaults);
+- `src/SpiriSynq/session.py`: `Session` (a `_core.Node`, a pump thread, and a strand per object
+  that delivers its notices in order on the session's executor or asyncio loop) and
+  `current_session` (`session.as_default()` for scoped defaults);
   the default session opens on first use.
 - `src/SpiriSynq/syncable_objects.py`: `SyncableObject` and `SubSyncableDataclass`.
 - `src/SpiriSynq/remote_callables.py`: `@remote_method`, `@remote_method_raw`, hooks,

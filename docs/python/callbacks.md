@@ -99,19 +99,54 @@ battery.events.charge_limit_percent.connect(charger.set_limit)
 
 ### Threads and asyncio
 
-Signal handlers and callbacks run on SpiriSynq's network thread. Keep them short. To hand values
-to asyncio, use `loop.call_soon_threadsafe`:
+An object's changes are delivered one at a time, in the order they arrive: a field takes its new
+value, and then its callbacks and signal handlers run. Keep them short: a slow one holds up the
+changes to its object behind it. SpiriSynq's own network thread never runs your code, so a slow
+callback never holds up the network.
+
+A session delivers changes where you tell it to, with one of two arguments:
+
+`Session(executor=...)`
+: Deliver on a `concurrent.futures.Executor`. This is the default, with a thread pool of the
+  session's own. Each object's changes still come one at a time and in order, but different
+  objects' changes are delivered in parallel. Your other threads can see a field change at any
+  moment, as with any value shared between threads.
+
+`Session(loop=...)`
+: Deliver on an asyncio event loop, each change as a callback of its own. A field changes only
+  between your coroutine's steps, never between two lines without an `await` between them, as in
+  TypeScript.
 
 ```python
 import asyncio
 
+from SpiriSynq import Session
+
 
 async def main():
-    loop = asyncio.get_running_loop()
-    queue: asyncio.Queue[float] = asyncio.Queue()
-    mirror.events.current_a.connect(
-        lambda value: loop.call_soon_threadsafe(queue.put_nowait, value)
-    )
-    while True:
-        print(await queue.get())
+    with Session(loop=asyncio.get_running_loop()).as_default():
+        mirror = await Battery.from_topic.as_async("robot1/battery")
+        mirror.events.current_a.connect(print)  # runs on this loop
+        await asyncio.Event().wait()
 ```
+
+Anything that waits for the network blocks when called as is, and has an `as_async()` form to
+await instead: `Battery.from_topic.as_async(...)`, `mirror.synq_rehydrate.as_async()`, and
+`mirror.m.as_async(...)` for a remote method `m`. On a loop, use the `as_async()` forms. The
+blocking ones work, but hold up the loop, and every change with it, until they're done.
+
+Touch a loop's objects from the loop: a field set from another thread changes there, not between
+your coroutine's steps, and SpiriSynq warns the first time it happens. A remote method that sets
+fields should be `async def`, so it runs on the loop.
+
+Give both, and changes are delivered on the loop while plain `def` remote methods run on the
+executor (see [Remote methods](remote_methods.md)). The default session, opened on first use,
+delivers on its thread pool. To get a loop's default session, open one with `loop=` and make it
+the default with `as_default()`.
+
+:::{admonition} Not in 1.0.0rc1
+:class: warning
+
+In 1.0.0rc1, `Session` takes neither argument. Changes are delivered on one network thread, which
+your callbacks hold up. To hand values to asyncio, use `loop.call_soon_threadsafe`.
+:::

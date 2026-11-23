@@ -56,7 +56,15 @@ for value in mirror.count_down(start=3):
 ```
 
 On the owner, a remote method can also be `async def`, or an async generator; SpiriSynq awaits it.
-Callers can't tell the difference. On the caller, `as_async()` on a generator method returns an
+Callers can't tell the difference. A call starts after the changes that reached the owner before
+it have been applied, so a caller that sets a field and then calls a method finds the method sees
+the new value. Calls then run concurrently, not one at a time like changes: a plain `def` method
+runs on the session's executor, and an `async def` one on the session's loop if it has one, else
+on the executor, in an event loop of its own. A method that changes its object's fields while
+changes are being delivered on a loop should be `async def`, so it runs on the same loop as
+everything else that touches them (see [Threads and asyncio](callbacks.md#threads-and-asyncio)).
+
+On the caller, `as_async()` on a generator method returns an
 async iterator:
 
 ```python
@@ -234,7 +242,9 @@ Each hook can take the usual path with a helper, or work with the raw Zenoh data
 
 The hooks only run for calls that cross the network: calling `m` on the owner itself runs the
 method directly and skips them. The caller doesn't need to be async: `mirror.m(...)` runs the
-hooks for you and blocks, and `mirror.m.as_async(...)` awaits them.
+hooks for you on the calling thread, in an event loop of their own, and blocks;
+`mirror.m.as_async(...)` awaits them. A blocking call from a running event loop holds that loop
+up, and its hooks run on a thread of SpiriSynq's own: await `as_async` there instead.
 
 A mirror without the hooks, such as one that doesn't import your class, sends and decodes the
 call the usual way.

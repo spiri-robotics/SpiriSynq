@@ -95,13 +95,12 @@ def test_a_session_from_json_text():
     plain.close()
 
 
-def test_waiting_on_the_network_thread(session, other):
+def test_a_blocking_mirror_inside_a_callback(session, other):
     counter = Counter("counter", synq_authoritive=True)
     got = []
     done = threading.Event()
 
     def on_value(value):
-        # A blocking mirror inside a callback: the network thread keeps handling notices.
         got.append(Counter.from_topic("host/counter", session=session).value)
         done.set()
 
@@ -110,7 +109,6 @@ def test_waiting_on_the_network_thread(session, other):
     mirror.value = 3
     wait_for(done.is_set)
     assert got == [3]
-    assert not session.wait(threading.Event(), 0.01)
 
 
 def test_replies_for_async_code(session):
@@ -183,16 +181,16 @@ def test_a_schema_fetch_answered_with_an_error(session):
         session.node = real
 
 
-def test_waiting_on_the_network_thread_times_out_and_ends_with_the_session(open_session):
+def test_waiting_in_a_callback_times_out_and_ends_with_the_session(open_session):
     s = open_session("waiting")
     counter = Counter("counter", synq_authoritive=True, synq_session=s)
     results = []
     started = threading.Event()
 
     def on_value(value):
-        results.append(s.wait(threading.Event(), 0.15))  # times out, notices or not
+        results.append(s.wait(counter, threading.Event(), 0.15))  # times out, notices or not
         started.set()
-        results.append(s.wait(threading.Event(), None))  # until the session closes
+        results.append(s.wait(counter, threading.Event(), None))  # until the session closes
 
     counter.events.value.connect(on_value)
     mirror = Counter.from_topic("waiting/counter", session=s)
@@ -215,7 +213,7 @@ def test_errors_in_handlers_are_logged(session, other):
     mirror.synq_signal_alive.connect(broken)
     counter.close()
     wait_for(lambda: heard == [False])
-    mirror.value = 1  # the network thread carries on
+    mirror.value = 1  # delivery carries on
 
 
 def test_sessions_close_at_exit(open_session):

@@ -24,7 +24,9 @@ the owner:
 battery = Battery("./battery", synq_authoritive=True, voltage=12.4)
 ```
 
-Elsewhere, `Battery.from_topic("myhost/battery")` makes a mirror.
+Elsewhere, `Battery.from_topic("myhost/battery")` makes a mirror, waiting for the owner's state.
+In async code, `await Battery.from_topic.as_async("myhost/battery")` does the same without
+blocking the event loop.
 
 From the class's fields and type annotations, SpiriSynq builds a JSON Schema for it. That schema,
 not the Python class, is what the core and other processes see. See
