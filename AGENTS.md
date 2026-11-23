@@ -52,7 +52,7 @@ with `uv` (`uv.lock` is committed). Generated from the SpiriProjectTemplates cop
 
 ## Naming and API gotchas
 
-- `synq_authoritive` is **intentionally misspelled** (public API, used everywhere) — never "fix" it.
+- `synq_authoritive` is **intentionally misspelled** (public API, used everywhere): never "fix" it.
 - The wire protocol is the Rust core's: keys, encodings and built-in queries are in
   `rust/spirisynq-core/src/wire.rs` and the "Wire protocol" section of `rust/ARCHITECTURE.md`.
   Payloads are YAML (`application/yaml`) in the core's own subset; schemas are JSON Schema
@@ -67,16 +67,16 @@ with `uv` (`uv.lock` is committed). Generated from the SpiriProjectTemplates cop
 
 ## Architecture map
 
-- `rust/` — the core: `spirisynq-core` (the engine, sans I/O), `spirisynq-zenoh` (runs it over
+- `rust/`: the core: `spirisynq-core` (the engine, sans I/O), `spirisynq-zenoh` (runs it over
   zenoh), `spirisynq-schema`, `spirisynq-yaml`, `spirisynq-extism` (WASM), and
   `spirisynq-python`, the extension module `SpiriSynq._core`.
-- `src/SpiriSynq/session.py` — `Session` (a `_core.Node`, a pump thread and the "SpiriSynq
+- `src/SpiriSynq/session.py`: `Session` (a `_core.Node`, a pump thread and the "SpiriSynq
   network" callback thread) and `current_session` (`session.as_default()` for scoped defaults);
   the default session opens on first use.
-- `src/SpiriSynq/syncable_objects.py` — `SyncableObject` and `SubSyncableDataclass`.
-- `src/SpiriSynq/remote_callables.py` — `@remote_method`, `@remote_method_raw`, hooks,
+- `src/SpiriSynq/syncable_objects.py`: `SyncableObject` and `SubSyncableDataclass`.
+- `src/SpiriSynq/remote_callables.py`: `@remote_method`, `@remote_method_raw`, hooks,
   `RpcException`.
-- `src/SpiriSynq/values.py`, `schema.py`, `link.py`, `qos.py`, `callbacks.py`, `wasm.py` — values,
+- `src/SpiriSynq/values.py`, `schema.py`, `link.py`, `qos.py`, `callbacks.py`, `wasm.py`: values,
   schemas, links, QoS presets, `@on_change`, `@wasm`.
-- `src/SpiriSynq/completion/` — tab completion: callbacks + shell scripts (`__init__.py`), and the `synq _complete-server` daemon the scripts talk to over a socket (`server.py`). Self-contained; `cli.py` only wires `autocompletion=` callbacks to it. Tests type Tab into real bash/zsh on a pty (`tests/test_completion.py`).
-- `src/SpiriSynq/cli.py` — typer CLI; registered as **both** `synq` and `spirisynq` entry points. `click` is a direct dependency (needed to keep `uv run`/`uvx spirisynq` working regardless of what `typer` declares) — fine to import if needed, but prefer typer's own API where possible.
+- `src/SpiriSynq/completion/`: tab completion: callbacks + shell scripts (`__init__.py`), and the `synq _complete-server` daemon the scripts talk to over a socket (`server.py`). Self-contained; `cli.py` only wires `autocompletion=` callbacks to it. Tests type Tab into real bash/zsh on a pty (`tests/test_completion.py`).
+- `src/SpiriSynq/cli.py`: typer CLI; registered as **both** `synq` and `spirisynq` entry points. `click` is a direct dependency (needed to keep `uv run`/`uvx spirisynq` working regardless of what `typer` declares), fine to import if needed, but prefer typer's own API where possible.

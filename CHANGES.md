@@ -47,7 +47,7 @@
 
 - **`spirisynq-schema`**: reads a type's JSON Schema and works out its key plan, the exact keys
   each field and remote method uses. That includes the per-field keys of nested dataclasses,
-  key templates with percent-encoding that has only one encoding per value, and the link
+  key templates that use `percent-encoding` with one encoding per value, and the link
   targets each field may hold. It also reads type ids (`urn:pypi:`, `urn:uuid:` or any URI;
   identity ignores the version) and `x-wasm` entries, checking inline code against its hash. It
   rejects schemas whose members answer overlapping keys, or that claim the `sr_` keys
@@ -147,7 +147,7 @@
   `topic schema` and `rpc` wait with it.
 - **A handler on a mirror's signal can set another object's fields.** Applying a change to a
   mirror (and running a mirror callback) set how changes apply for the whole thread, so an owner
-  written from such a handler silently didn't publish. It's now per object.
+  written from such a handler did not publish. It's now per object.
 - **An untagged value in a union goes to an untagged member first**: a plain topic string in a
   `RootFrame | Link | str` field stays a `str`, rather than becoming a `RootFrame`. A tagged
   primitive still takes an untagged value when nothing else in the union does.
@@ -194,7 +194,7 @@
 - **`ruff format` leaves the docs alone.** ruff 0.17 formats code in Markdown, which rewrote
   the docs' fragments (a method shown indented, as in its class) as module code.
 
-- **Wheels for every platform we can build**: releases now publish abi3 wheels (Python 3.13 and
+- **Wheels for every platform SpiriSynq can build**: releases now publish abi3 wheels (Python 3.13 and
   up) for manylinux2014 and musllinux on x86_64 and aarch64, macOS on Intel and Apple Silicon,
   and Windows x64, plus an sdist that builds with Rust 1.96 or newer. A pre-release tag such as
   `v1.0.0rc1` publishes too, and pip and uv only install it when asked. Pull requests touching
@@ -278,7 +278,7 @@
 
 ### Improvements
 
-- **Protocol spec: permissions.** `docs/protocol.md` now says that write access is enforced
+- **Protocol specification: permissions.** `docs/protocol.md` now says that write access is enforced
   by Zenoh's router-level access control, not by SpiriSynq, and that two authoritative
   nodes on one topic is undefined behaviour.
 
@@ -288,7 +288,7 @@
 
 - **`;` in an RPC argument.** A `;` inside an argument value split the Zenoh selector
   parameter, and the call got no reply until it timed out. Argument values are now
-  percent-encoded for `%` and `;` (client, `synq topic call`) and percent-decoded by the
+  `percent-encoded` for `%` and `;` (client, `synq topic call`) and `percent-decoded` by the
   server; `decode_parameters(query)` does the same for custom `.server()` hooks. This is a
   wire change: a value containing a literal `%XX` sequence from an older client is now
   decoded. A request whose parameters fail to parse now gets `reply_err`, not silence.
@@ -313,7 +313,7 @@
     `additionalProperties: false`, `returns` is always present (`{type: 'null'}` for
     `-> None`), and generator methods carry `x-generator: true` plus `yields`. The built-in
     `sr_*` callables describe themselves accurately (`sr_rehydrate` returns `{$ref: '#'}`).
-  - Docstrings are cleaned with `inspect.cleandoc`, and `@dataclass` auto-docstrings are
+  - Docstrings are cleaned with `inspect.cleandoc`, and the docstrings `@dataclass` generates are
     dropped.
 - **`synq meta type_schema` prints `{topic, schema}` records**, one per answering object,
   separated by `---`, instead of bare schemas.
@@ -334,12 +334,12 @@
   `RELIABLE`. The tombstone is sent through it and continues the field puts' sequence.
   (Field puts go through `session.put()` under the publisher's ID, so the reliability
   setting only affects the tombstone.)
-- Schema generation no longer crashes on annotations it can't resolve (e.g. forward
-  references to function-local classes). They're described as "any value".
+- Schema generation no longer crashes on annotations it can't resolve (for example forward
+  references to function-local classes). They're described as "any value."
 
 ### Improvements
 
-- **Protocol spec rewritten and checked against the wire.** `docs/protocol.md` now documents
+- **Protocol specification rewritten and checked against the wire.** `docs/protocol.md` now documents
   the three built-in callables and their mount points, the full schema format, wire
   annotations and `x-rpc-endpoints`, plus tombstones, codec-encoded fields, per-publisher
   `SourceInfo`, implementer roles and a checklist. Corrections: RPC parameters are
@@ -348,7 +348,7 @@
 
 ### Tests
 
-- `tests/test_protocol.py` checks the spec's wire-level claims with raw zenoh calls. Strict
+- `tests/test_protocol.py` checks the specification's wire-level claims with raw zenoh calls. Strict
   `xfail` tests pin the two known bugs (`;` in RPC arguments, Enum fields).
 - `tests/test_schema.py` checks every generated schema against the JSON Schema 2020-12
   meta-schema and validates real `sr_rehydrate` payloads against their schema. Adds
@@ -406,9 +406,9 @@
 
 - **`source_sn` is counted per object topic, not per field name.** `Session.source_info` keyed
   its sequence counter by the relative field path, so every object on a session sharing a
-  field name (e.g. `image`) advanced the same counter, while different fields of one object
+  field name (for example `image`) advanced the same counter, while different fields of one object
   had unrelated counters. Sequence numbers are now monotonic per source entity (zid + eid),
-  i.e. one counter per object's publisher, matching zenoh's own `source_sn` semantics, so a
+  that is, one counter per object's publisher, matching zenoh's own `source_sn` semantics, so a
   subscriber on `<topic>/**` can use them for gap and reorder detection. `Session.source_info()` no longer takes a `path` argument.
 
 - **The CLI no longer opens two zenoh sessions.** `cli.py` constructed its own `Session()`
@@ -444,7 +444,7 @@
 
 - **`synq topic watch --no-truncate` no longer truncates long values.** The watch output
   passed an explicit `overflow="ellipsis"` to rich, which overrides the console's soft-wrap
-  setting, so long payloads (e.g. base64 `!!binary` images) were cut off with `…` even with
+  setting, so long payloads (for example base64 `!!binary` images) were cut off with `…` even with
   `--no-truncate` or when piped. The ellipsis is now only applied when truncation is enabled.
 
 ## v0.1.3
@@ -462,22 +462,22 @@
 - **RPC schema generation no longer crashes on modules using `from __future__ import annotations`.**
   `get_schema()` used `inspect.signature()` annotations directly, which are raw strings under
   PEP 563 deferred evaluation, breaking `resolve_type()` for any `@remote_method` parameter or
-  return type in such a module (e.g. `SpiriCamera.Camera`). Parameter and return type hints are
+  return type in such a module (for example `SpiriCamera.Camera`). Parameter and return type hints are
   now resolved via `typing.get_type_hints()` instead.
 
 - **`SyncableObject`'s self-echo filter now keys on the specific publisher, not the whole
   zenoh session.** `_zenoh_receive_changes` used to skip a sample if its `zid` matched the
   local session's `zid` -- but a `zid` identifies an entire zenoh `Session`, shared by every
-  `SyncableObject` constructed on it. Two objects on the same session (e.g. an authoritative
+  `SyncableObject` constructed on it. Two objects on the same session (for example an authoritative
   object and a separate mirror subscribed to its topic in the same process) collided: the
   mirror's subscriber discarded the authoritative object's genuine publishes as if they were
-  its own echo, so the mirror silently stopped updating after its initial rehydrate. The
+  its own echo, so the mirror stopped updating after its initial rehydrate. The
   filter now compares each sample's source against the ids of this object's own declared
   publishers (snapshotted per-instance at `sync()` time), so only an object's actual own
   publish is filtered.
 
 - **`click` is now a direct dependency again.** It was dropped after removing the
-  `help-all` command (the only place we imported it directly), on the assumption
+  `help-all` command (the only place that imported it directly), on the assumption
   that `typer` always pulls it in transitively. That assumption doesn't hold for
   every `typer` release/resolution, and `uv run spirisynq` / `uvx spirisynq` broke
   without it. Declaring `click>=8.3.3` directly keeps the CLI working regardless
@@ -512,7 +512,7 @@
 - **Replaced timing sleeps before zenoh publishes with `matching_status.matching` polls.**
   Several tests used `time.sleep()` to wait for subscription routing to propagate before
   publishing a message. The fix polls `obj.synq_publisher.matching_status.matching` instead,
-  which resolves as soon as the router has registered the subscriber — no fixed wait needed.
+  which resolves as soon as the router has registered the subscriber: no fixed wait needed.
 
 ### Internal
 
@@ -521,7 +521,7 @@
   a lock around every serialize/deserialize call and a non-trivial `IsolatedYAML`
   subclass to work around emitter state poisoning and class-level dict aliasing.
   PyYAML creates a fresh `Loader`/`Dumper` instance per call, so there is no
-  shared state between threads at all — no locks needed. The `IsolatedYAML`
+  shared state between threads at all: no locks needed. The `IsolatedYAML`
   workaround is removed; a new `SessionSerializer` class in `SpiriSynq/serializer.py`
   holds per-session `SafeLoader`/`SafeDumper` subclasses with registered types in
   their class-level dicts. PyYAML 6.0.3+ also ships free-threaded (`cp314t`) wheels,
@@ -555,7 +555,7 @@
 - **`SyncableObject` now tracks `synq_mtime`: the monotonic timestamp of the last received remote update.**
   Set to `time.monotonic()` whenever a remote update is successfully applied;
   `-1` before any remote update arrives. Useful for detecting stale objects or
-  diagnosing receive latency. Never published or synced — monotonic clocks are
+  diagnosing receive latency. Never published or synced: monotonic clocks are
   process-local and meaningless across nodes.
 
 ### Tests
@@ -565,7 +565,7 @@
   connect to it via `zenoh_test_config()` with multicast scouting disabled. This
   eliminates cross-test interference from UDP broadcast and makes tests faster and
   more deterministic. A `_send_and_wait` retry helper was added to handle the
-  remaining cases where zenoh may silently drop a message before a subscriber is
+  remaining cases where zenoh may drop a message without warning before a subscriber is
   ready. CLI tests now share the CLI's own session (`synq_session=cli_session`)
   rather than creating independent sessions, fixing intermittent isolation failures.
 
@@ -577,12 +577,12 @@
   But ruamel.yaml's representer only checks the exact type at serialize time,
   so `RootFrame` values raised `RepresenterError` at runtime. Fixed by adding
   `yaml_tag`, `to_yaml`, and `from_yaml` to `RootFrame`, and by tightening
-  `_is_representable` to check the exact type only — matching what ruamel.yaml
+  `_is_representable` to check the exact type only: matching what ruamel.yaml
   actually does. `RootFrame` round-trips correctly through YAML so
   `isinstance(frame, RootFrame)` is preserved after deserialization.
 
 - **CLI `topic call` now exits with code 2 when no reply is received.**
-  Previously, calling a non-existent or unreachable RPC endpoint would silently
+  Previously, calling a non-existent or unreachable RPC endpoint would
   succeed (exit 0). Now the CLI detects the empty-reply case and exits with
   code 2, making it distinguishable from an RPC error (exit 1).
 

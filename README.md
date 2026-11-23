@@ -26,7 +26,7 @@ print(mirror.altitude)  # 42.5
 pip install SpiriSynq
 ```
 
-Requires Python 3.13+. A Zenoh router is optional for local use — peers discover each other directly.
+Requires Python 3.13+. A Zenoh router is optional for local use: peers discover each other directly.
 
 ## How it works
 
@@ -36,7 +36,7 @@ Nested dataclass fields sync at the sub-field level: a change to `robot.gps.lati
 
 ## Authoritative vs mirror
 
-Sync is **bidirectional** — every instance both publishes its own changes and receives changes from others. `synq_authoritive` controls only the queryable side:
+Sync is **bidirectional**: every instance both publishes its own changes and receives changes from others. `synq_authoritive` controls only the queryable side:
 
 - **Authoritative** (`synq_authoritive=True`): registers Zenoh queryables for full-state rehydration on connect, `@remote_method` RPCs, and schema/discovery endpoints. Sets the base topic prefix from the hostname.
 - **Mirror** (default): publishes and receives field changes just like an authoritative instance, but forwards RPC calls to the authoritative node rather than running them locally.
@@ -50,7 +50,7 @@ mirror.value = 99  # received by counter
 
 ## Remote methods
 
-`@remote_method` exposes a method as a Zenoh queryable. Mirrors call it transparently — the call is routed to the authoritative node and the return value is sent back.
+`@remote_method` exposes a method as a Zenoh queryable. Mirrors call it transparently: the call is routed to the authoritative node and the return value is sent back.
 
 ```python
 from SpiriSynq.remote_callables import remote_method
@@ -89,7 +89,7 @@ for metadata in session.list_topics(type_filter="Robot"):
 
 ## Cross-language compatibility
 
-The wire format is plain Zenoh with YAML payloads. Any node that implements the [SpiriSynq protocol](docs/protocol.md) — three built-in callables, per-field puts, and a JSON Schema describing each object — is a first-class participant. No library required on the other end.
+The wire format is plain Zenoh with YAML payloads. Any node that implements the [SpiriSynq protocol](docs/protocol.md): three built-in callables, per-field puts, and a JSON Schema describing each object, is a first-class participant. No library required on the other end.
 
 ## Key configuration options
 

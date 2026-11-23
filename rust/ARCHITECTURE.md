@@ -28,7 +28,7 @@ Every type schema carries an `$id`. In principle it can be any URI. v2 supports 
 - **Baked-in UUID** for types not on PyPI, or with no source of truth: the author puts
   `<uuid>:<version>` in the class.
 
-Other sources of truth (e.g. crates.io for Rust-defined types) may come later. v2 starts with no
+Other sources of truth (for example crates.io for Rust-defined types) may come later. v2 starts with no
 Rust-defined types.
 
 There are no evolution rules. Keeping a type backwards compatible is up to its implementors.
@@ -103,9 +103,9 @@ x-wasm: {...}                # see "Code entries and loaders"
 - **Authoritative objects** also subscribe to their paths, so that anyone can write to a field
   (same as v1: a put on `<path>/<field>`). A per-field setting turns off incoming writes on the
   authoritative object. It is the receive-side counterpart of `synq_skip_sync`; the name is not
-  chosen yet (e.g. `synq_ignore_incoming`).
+  chosen yet (for example `synq_ignore_incoming`).
 - **Lazy publish** only works on fields where incoming writes are turned off. Zenoh's matching
-  status can't exclude our own subscriber: measured with zenoh 1.9, even a subscriber declared
+  status can't exclude its own subscriber: measured with zenoh 1.9, even a subscriber declared
   with `allowed_origin=REMOTE` counts as a match. This is an accepted limitation.
 
 ## Remote method keys
@@ -118,7 +118,7 @@ x-wasm: {...}                # see "Code entries and loaders"
   template with placeholders replaced by `*` / `**`, and passes the matched chunks as arguments.
 - The point is Zenoh ACLs: putting the variable part in the key lets router ACLs do per-path
   access control. Group operations by kind before the variable part (`read/…`, `write/…`).
-- Values are percent-encoded for `*`, `$`, `?`, `#` and `%`, in the core, so every language does
+- The core applies `percent-encoding` to `*`, `$`, `?`, `#` and `%` in every value, so every language does
   it the same way. Empty chunks (leading, trailing or doubled `/`) raise `ValueError` on the
   caller.
 - No two members of a class may answer overlapping keys (methods or fields; `**` matches zero
@@ -237,7 +237,7 @@ Slots are classified by trigger and by where they run, with one vocabulary (owne
 code never is; WASM there makes the owner portable to another language instead.
 
 A module is identified by its hash. Small modules are inlined into the schema. Larger ones are
-served by an `sr_*` callable that returns the code. The Rust library bundles a few interpreters compiled to WASM (e.g. for JavaScript or Python), so a
+served by an `sr_*` callable that returns the code. The Rust library bundles a few interpreters compiled to WASM (for example for JavaScript or Python), so a
 method can ship as source code for one of them instead of as a compiled module.
 
 ### Code entries and loaders
@@ -268,8 +268,8 @@ x-wasm:
   Inline source is a string argument (`@wasm.lua("""...""")`), or `file=`.
 - `@wasm.mamba`: a typed Python subset compiled to WASM at class definition, shipped as `wasm`.
   The compiler lives in the core, based on the `waspy` crate (MIT; Python AST → IR →
-  `wasm-encoder`, Binaryen optional). Needs changing: `int` is i64 for us (waspy uses i32), fields
-  via our host functions, overflow raises. Refuses anything it can't compile with CPython's answer.
+  `wasm-encoder`, Binaryen optional). Needs changing: `int` is i64 in SpiriSynq (waspy uses i32), fields
+  via the host functions, overflow raises. Refuses anything it can't compile with CPython's answer.
 - WASM code is blocking, never async: the host runs it off the event loop. Source written with
   `async def` is accepted: the Python-facing method stays awaitable, and the shipped body is
   rewritten at class definition (`async def`→`def`, `async for`→`for`, `await x`→`x`). In WASM,
@@ -280,15 +280,15 @@ x-wasm:
   MicroPython has bigints).
 - Measured 2026-11-11 (wasmtime 50): MicroPython WASI 362 KiB (160 KiB gz), ~1 ms start; Javy's
   QuickJS plugin 1.3 MiB (494 KiB gz). MicroPython has no async generators (async for works).
-- Interpreters fetched by hash on first use (e.g. a CPython + scientific-stack build, ~84 MiB
+- Interpreters fetched by hash on first use (for example a CPython + scientific-stack build, ~84 MiB
   download, 240 MiB compiled, 20 s first compile) come later, on a content-addressable store
   still to be designed. Not bundled.
-- Loader names are unversioned. We can't bundle every interpreter version forever: the core bundles
+- Loader names are unversioned. SpiriSynq can't bundle every interpreter version forever: the core bundles
   one per loader. Code that depends on the version checks it itself (`sys.version_info`) and raises
 or adapts.
 - Input is Extism's: `self` and the arguments as JSON matching the schema. SpiriSynq also provides
   host functions (`field_get_*`, `field_set_*`, `arg_get_*`) to every loader, so a module can read
-  or set one field or argument by name without decoding the whole input. See "Running code".
+  or set one field or argument by name without decoding the whole input. See "Running code."
 
 ### Running code
 
@@ -397,7 +397,7 @@ Built for properties and methods, with every loader (2026-11-12).
 ### The bundled interpreters
 
 - `python` is MicroPython 1.29.0, `lua` is Lua 5.4.9, `javascript` is QuickJS-ng 0.18.0. Each is
-  an Extism plug-in exporting `run`, with a small C runner of ours
+  an Extism plug-in exporting `run`, with a small C runner written for SpiriSynq
   (`rust/spirisynq-extism/interpreters/`). Its input is `{"source", "entry", "args": [...]}`,
   the arguments in the order of the entry's `params` (as given, without `params`). It runs the
   source as a module (named `code`), calls `entry(self, *args)`, and outputs the result as JSON.
@@ -446,7 +446,7 @@ Built for properties and methods, with every loader (2026-11-12).
 - Built by `interpreters/default.nix` from pinned sources and pinned tools (nixpkgs' wasm32-wasi
   clang and wasi-libc, binaryen's `wasm-opt -Oz`), and committed. `make interpreters` rebuilds
   them; the build is reproducible, and the `Rust` workflow fails if a rebuild differs from what
-  is committed. The C is ours or upstream's, not Rust: it isn't in the coverage report, and runs
+  is committed. The C is SpiriSynq's own or upstream's, not Rust: it isn't in the coverage report, and runs
   only inside the WebAssembly sandbox, where a bug can give wrong results but can't reach the
   host. The interpreter tests (`spirisynq-extism/tests/`) exercise it.
 
@@ -462,10 +462,14 @@ Built for properties and methods, with every loader (2026-11-12).
 
 Decided 2026-11-17, in tiers:
 
-- **Tier 1: Python.** The best documented, and where types are defined. Released first, as
-  `1.0.0rc1` on PyPI, with manylinux wheels for as many platforms as we can build.
-- **Tier 2: Rust, TypeScript and C/C++.** Each gets its own section of the docs, shorter than
-  Python's: install, mirror a type, set fields, call methods.
+- **Tier 1: Python and TypeScript.** Types are declared in either, and both own and mirror. The
+  docs' guide is shared: the same pages, language-neutral prose, and a tab per language for
+  what differs (sphinx-design, one `lang` sync group). The docs lead: a language's tabs are its
+  specification, and the binding is built to match them. Python was released first, as
+  `1.0.0rc1` on PyPI, with manylinux wheels for as many platforms as the release job can build.
+- **Tier 2: Rust and C/C++.** They mirror types declared in a tier-1 language. Each gets its own
+  section of the docs, shorter than the guide: install, mirror a type, set fields, call
+  methods.
 
 The bindings:
 
@@ -492,7 +496,7 @@ The bindings:
   - Banned: anchors and aliases, directives, multiple documents, non-scalar mapping keys,
     duplicate keys, anything that isn't UTF-8.
   - Local tags (`!Link`, `!RootFrame`, any registered type's tag) are allowed; `bytes` travel as
-    `!!binary` (base64). The core rejects every other `!!` tag (e.g. `!!python/object/apply`)
+    `!!binary` (base64). The core rejects every other `!!` tag (for example `!!python/object/apply`)
     and verbatim `!<...>` tags. A local tag no type has registered passes through to the binding
     as a tagged value; the binding treats it as bad data if nothing claims it.
   - Change detection treats NaN as equal to NaN, so a field set to NaN again doesn't republish.
@@ -507,7 +511,7 @@ The bindings:
   no wasm support. zenoh-nostd (Eclipse; 9e12ae8, 2026-10-27; "early development") already runs
   in the browser as a client over `ws/`, but its API has only put/subscribe/get/queryable: no
   liveliness, no matching status, the Interest protocol isn't implemented, and samples expose
-  only key and payload (its protocol crate does encode SourceInfo and attachments). We
+  only key and payload (its protocol crate does encode SourceInfo and attachments). SpiriSynq
   contribute those upstream; browser mirrors can ship with fields and remote calls first.
 - `zenoh-link-ws` listens on plain `ws` only, so pages served over https (which must use `wss`)
   need TLS terminated in front of the peer, or `wss` added upstream.
@@ -568,8 +572,8 @@ A Cargo workspace in `rust/`. Lower crates know nothing about the ones above the
 
 | Crate | What it is | Runs in |
 | --- | --- | --- |
-| `spirisynq-yaml` | The strict YAML 1.2 subset: parser and canonical writer, producing a `Value` tree that keeps tags. Built on `saphyr-parser`'s event stream; the subset rules are ours. | everywhere |
-| `spirisynq-schema` | The JSON Schema model we use, `$id`, `x-wasm` entries, and compiling a type tree into its key plan (the exact keys an object publishes and subscribes to). | everywhere |
+| `spirisynq-yaml` | The strict YAML 1.2 subset: parser and canonical writer, producing a `Value` tree that keeps tags. Built on `saphyr-parser`'s event stream; the subset rules are SpiriSynq's own. | everywhere |
+| `spirisynq-schema` | The JSON Schema model SpiriSynq uses, `$id`, `x-wasm` entries, and compiling a type tree into its key plan (the exact keys an object publishes and subscribes to). | everywhere |
 | `spirisynq-core` | The engine: authoritative objects and mirrors, field state, change detection, echo suppression, the built-in queries, remote-call routing, liveliness and listener reports. Sans-IO: it emits `Command`s for a transport to carry out and takes the network's `Event`s back, so it has no runtime, no threads and no clock, and runs unchanged in the browser. `memory::MemoryNetwork` connects sessions in one process for tests. WASM runs through a `WasmHost` trait (see "Running code"). | everywhere |
 | `spirisynq-zenoh` | The transport over main zenoh (1.10), with the `shared-memory` and `unstable` features (`SourceInfo` needs `unstable` anyway). A `Node` owns a zenoh session and an engine; see "The zenoh transport" below. | native |
 | `spirisynq-extism` | `WasmHost` over Extism 1.41 (wasmtime 49), with the bundled interpreters (see "The bundled interpreters"). Needs Rust 1.96 or newer, so the whole workspace does. | native |
@@ -601,7 +605,7 @@ A Cargo workspace in `rust/`. Lower crates know nothing about the ones above the
   events. Each binding delivers them its own way: Python posts them to the asyncio loop, C calls a
   function pointer, JS resolves promises and fires callbacks.
 - Native bindings run the core on one driver thread owned by `spirisynq-zenoh` (zenoh brings
-  its own runtime; no Tokio of ours); the browser runs it on the page's event loop
+  its own runtime; no Tokio owned by SpiriSynq); the browser runs it on the page's event loop
   (`wasm-bindgen-futures`).
 - Python packaging moves from hatchling to maturin (mixed Rust/Python project:
   `python-source = "src"`, manifest `rust/spirisynq-python/Cargo.toml`). Decided 2026-11-11:
@@ -681,7 +685,7 @@ The methods themselves are counted. Region coverage
 is reported but not enforced: some regions are error paths that can't occur, such as a `?` on a
 call that can't fail in that context. Defensive branches that can't be reached go on a line that
 is reached, rather than behind an exclusion; unit tests inside a crate don't count towards its
-coverage, because cargo-llvm-cov measures the library and its unit-test build separately. Keep
+coverage, because cargo-llvm-cov measures the library and its unit-test build as two builds. Keep
 library types non-generic where tests use them: each test binary builds its own copy of a
 generic function, and a copy one binary never calls counts as missed even when another binary
 runs it.
@@ -692,7 +696,7 @@ Every crate starts with `#![forbid(unsafe_code)]`, so the compiler refuses any `
 that needs it switches to `#![deny(unsafe_code)]` and allows it only on the specific items, each
 with a `// SAFETY:` comment saying why it holds. Every such item is listed here, with why it's
 needed, and the maintainer is told when one is added. Unsafe inside dependencies (zenoh, PyO3,
-wasmtime, wasm-bindgen) isn't ours and isn't listed.
+wasmtime, wasm-bindgen) is not SpiriSynq's own code and isn't listed.
 
 | Where | Why | Status |
 | --- | --- | --- |
@@ -717,7 +721,7 @@ methods can be tested end to end). Each is tested before the next starts.
   sample)` returns the value (`sample.decode()` for the usual way). Methods named by convention,
   like settings; WASM-able and in the schema (both run on mirrors). Full-state fetch carries each
   field as before_send sent it. The settings pattern itself is decided: a
-  class attribute `<field>_<setting>` set to a preset, e.g. `exposure_qos = qos.realtime`,
+  class attribute `<field>_<setting>` set to a preset, for example `exposure_qos = qos.realtime`,
   `recording_reliability = qos.reliable` (default `qos.drop`, best effort), `voltage_ignore_incoming = True`,
   `image_lazy = True`. Settings are fixed at class definition, never changed at run time.
 - **QoS for one sample** (built 2026-11-17, for video keyframes). A `before_send` may send one
