@@ -104,6 +104,16 @@ value, and then its callbacks and signal handlers run. Keep them short: a slow o
 changes to its object behind it. SpiriSynq's own network thread never runs your code, so a slow
 callback never holds up the network.
 
+When changes come faster than an object's callbacks keep up with, a field's change still
+waiting is dropped when a newer one for that field arrives. Callbacks skip to the latest value,
+in order, rather than falling further behind: SpiriSynq is lossy by design, and a field is its
+latest value. Nothing else is dropped: not remote calls, liveliness or bad data, nor any value
+of a field with its own receive hook, which may build one value from several. A call still sees
+every change that reached the owner before it.
+
+A signal handler can be async. A field callback can't: a mirror's callback changes only that
+mirror's copy, and that can't last past its turn, while an async function runs on after it.
+
 A session delivers changes where you tell it to, with one of two arguments:
 
 `Session(executor=...)`
@@ -133,11 +143,19 @@ async def main():
 Anything that waits for the network blocks when called as is, and has an `as_async()` form to
 await instead: `Battery.from_topic.as_async(...)`, `mirror.synq_rehydrate.as_async()`, and
 `mirror.m.as_async(...)` for a remote method `m`. On a loop, use the `as_async()` forms. The
-blocking ones work, but hold up the loop, and every change with it, until they're done.
+blocking ones work, but hold up the loop, and every change with it, until they're done. A
+callback can wait for another object, but two objects whose callbacks wait for each other wait
+until they time out.
 
 Touch a loop's objects from the loop: a field set from another thread changes there, not between
 your coroutine's steps, and SpiriSynq warns the first time it happens. A remote method that sets
 fields should be `async def`, so it runs on the loop.
+
+An `async def` signal handler delivered on a loop starts as a task on that loop, and runs beside
+the changes after it. Delivered on an executor, it runs to the end, in an event loop of its own,
+before the next change. SpiriSynq hands psygnal its own way to run async handlers for this
+(`psygnal.set_async_backend`), unless your program gave it one first. An `async def`
+`@on_change` method raises `TypeError` when its class is defined.
 
 Give both, and changes are delivered on the loop while plain `def` remote methods run on the
 executor (see [Remote methods](remote_methods.md)). The default session, opened on first use,

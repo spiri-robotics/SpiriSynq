@@ -46,16 +46,67 @@ _REQUEST_NOTICES = (_core.Reply, _core.RequestEnded, _core.Discovered, _core.Sch
 class _Strand:
     """One object's notices, handled one at a time and in order.
 
-    `scheduled` is whether a run is queued on the executor or loop; `owner` is the thread
-    handling the notices now, if any.
+    SpiriSynq is lossy by design: a field's change still waiting here is dropped when a newer
+    one for the same field arrives, so a slow handler skips to the latest value. Nothing else is
+    dropped: not calls, liveliness or bad data, nor a sample for a field with its own
+    `after_receive`, which may build one value from several. Calls and the end of a state fetch
+    are barriers: a change waiting before one isn't replaced by a change after it, so a call
+    sees what came before it, and a fresh mirror's state is whole when it's ready.
+
+    Each notice waits in a one-item list, emptied when it's handled or dropped. `scheduled` is
+    whether a run is queued on the executor or loop; `owner` is the thread handling the
+    notices now, if any.
     """
 
-    __slots__ = ("notices", "owner", "scheduled")
+    __slots__ = ("latest", "notices", "owner", "scheduled", "waiting")
 
     def __init__(self):
-        self.notices: collections.deque = collections.deque()
+        self.notices: collections.deque[list] = collections.deque()
+        self.latest: dict[str, list] = {}  # each field's newest change since the last barrier
+        self.waiting = 0
         self.owner: threading.Thread | None = None
         self.scheduled = False
+
+    def __bool__(self) -> bool:
+        return self.waiting > 0
+
+    def push(self, notice) -> None:
+        slot = [notice]
+        field = _droppable(notice)
+        if field is None:
+            if _barrier(notice):
+                self.latest.clear()
+        else:
+            older = self.latest.get(field)
+            if older is not None and older[0] is not None:
+                older[0] = None
+                self.waiting -= 1
+            self.latest[field] = slot
+        self.notices.append(slot)
+        self.waiting += 1
+
+    def pop(self):
+        """The next notice to handle, or None."""
+        while self.notices:
+            slot = self.notices.popleft()
+            notice, slot[0] = slot[0], None
+            if notice is not None:
+                self.waiting -= 1
+                return notice
+        self.latest.clear()
+        return None
+
+
+def _barrier(notice) -> bool:
+    """Whether no change waiting before `notice` may be replaced by one after it."""
+    return isinstance(notice, _core.Call | _core.Rehydrated)
+
+
+def _droppable(notice) -> str | None:
+    """The field a notice is a droppable change of, if it is one."""
+    if isinstance(notice, _core.Incoming) and not isinstance(notice.data, _core.Sample):
+        return notice.path
+    return None
 
 
 def _default_base_topic() -> str:
@@ -101,6 +152,9 @@ class Session:
         self.base_topic = base_topic if base_topic is not None else _default_base_topic()
         self.call_timeout = call_timeout
         self.node = _core.Node(config, wasm_timeout=wasm_timeout, wasm_memory_mib=wasm_memory_mib)
+        from SpiriSynq.callbacks import install_async_handlers
+
+        install_async_handlers()
         self._lock = threading.RLock()
         self._objects: weakref.WeakValueDictionary[_core.ObjectId, SyncableObject] = (
             weakref.WeakValueDictionary()
@@ -318,7 +372,7 @@ class Session:
                 strand = self._strands.get(notice.object)
                 if strand is None:
                     strand = self._strands[notice.object] = _Strand()
-                strand.notices.append(notice)
+                strand.push(notice)
                 if strand.owner is None and not strand.scheduled:
                     strand.scheduled = True
                     start.append((notice.object, strand))
@@ -345,12 +399,12 @@ class Session:
 
     def _next(self, strand: _Strand):
         with self._lock:
-            return strand.notices.popleft() if strand.notices else None
+            return strand.pop()
 
     def _release(self, object_id: _core.ObjectId, strand: _Strand) -> None:
         with self._lock:
             strand.owner = None
-            if not strand.notices or strand.scheduled or self._strands.get(object_id) is not strand:
+            if not strand or strand.scheduled or self._strands.get(object_id) is not strand:
                 return
             strand.scheduled = True
         self._schedule(self._run_strand, object_id, strand)
@@ -379,7 +433,7 @@ class Session:
         try:
             while not done.is_set():
                 with self._delivered:
-                    while not strand.notices:
+                    while not strand:
                         left = None if deadline is None else deadline - time.monotonic()
                         if (left is not None and left <= 0) or self._closed.is_set():
                             return done.is_set()
@@ -388,7 +442,7 @@ class Session:
                             self._delivered.wait(min(0.1, left) if left is not None else 0.1)
                         finally:
                             self._waiting -= 1
-                    notice = strand.notices.popleft()
+                    notice = strand.pop()
                 self._dispatch(notice)
             return True
         finally:

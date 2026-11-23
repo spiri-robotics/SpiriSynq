@@ -15,6 +15,16 @@
   trivial handlers as fast as before. A session warns, once, when a field of a loop session is
   set off its loop. A remote call still runs after the changes that reached the owner before
   it, and calls still run concurrently. `Session.wait` now takes the object it waits on.
+- **A slow handler skips to the latest value.** A field's change waiting for its object's
+  handlers is dropped when a newer one for that field arrives, so handlers that can't keep up
+  see the latest value, in order, instead of falling further behind. Remote calls, liveliness,
+  bad data and fields with their own `after_receive` are never dropped, and a call still sees
+  every change that came before it.
+- **`async def` signal handlers.** A handler connected to a field's signal, or to
+  `synq_signal_alive` and the rest, can be `async def`. Delivered on a loop, it starts as a task
+  there and runs beside later changes; on an executor, it runs to the end before the next
+  change. SpiriSynq gives psygnal its own way to run them, unless the program gave it one. An
+  `async def` `@on_change` method now raises `TypeError`, where it used to never run, without a word.
 - **`as_async()` for everything that waits on the network.** `Cls.from_topic.as_async(...)` and
   `obj.synq_rehydrate.as_async()` await, as remote methods' `as_async()` already did, so loop
   code needn't block its loop. A blocking call's `before_call` and `after_call` hooks now run on
