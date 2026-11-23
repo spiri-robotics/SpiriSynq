@@ -1,6 +1,6 @@
 # Liveliness
 
-## Is the owner alive?
+## Is the owner alive
 
 Every authoritative object announces that it's alive, using a Zenoh liveliness token. Each
 object has its own token, including objects nested in other objects. Mirrors don't announce
@@ -20,14 +20,14 @@ That is all a mirror does. When the owner goes away, the mirror keeps its last k
 stays declared. When the owner comes back, the mirror doesn't fetch its state again on its own.
 Your callback decides what to do.
 
-### How quickly a departure is noticed
+### How a departure is noticed
 
 - The owner closes the object, or exits normally: at once.
 - The owner's process is killed: at once, because its network connection closes.
-- The owner's process hangs, or the network between you fails: after Zenoh's lease runs out,
+- The owner's process stops responding, or the network between you fails: after Zenoh's lease runs out,
   about 10 seconds with the default configuration. The lease is set in the Zenoh configuration.
 
-## Is anyone listening?
+## Is anyone listening
 
 An owner can tell whether any other process is subscribed to its object, so it can avoid work
 nobody will see. It learns this from Zenoh's matching status on its publishers, not from tokens.

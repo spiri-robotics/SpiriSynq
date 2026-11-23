@@ -136,7 +136,7 @@ class Camera(SyncableObject):
 
 A lazy field is still sent to new mirrors as part of the object's full state.
 
-### Streams: on-demand fields
+### Streams: On-demand fields
 
 Some fields are streams, not state: a camera's frames, a lidar's scans. Most mirrors don't want
 them, and the owner shouldn't spend time making them when nobody does. Make such a field *on

@@ -144,7 +144,7 @@ A template is the key after the topic, with placeholders in braces:
 
 | Placeholder | Matches |
 | --- | --- |
-| `{name}` | Exactly one key chunk, e.g. `alice` |
+| `{name}` | Exactly one key chunk, for example `alice` |
 | `{name:**}` | The rest of the key, any number of chunks, including none |
 
 `{name:**}` must be the last thing in the template. Each placeholder is a `str` parameter of the

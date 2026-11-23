@@ -153,7 +153,7 @@ method's name, as `@wasm.lua` takes Lua (see [How the code travels](#how-the-cod
   defined. It needs no interpreter, starts instantly and runs fast, but only a typed subset of
   Python compiles.
 - **Interpreted**, with MicroPython: SpiriSynq ships the function's source, and runs it in
-  MicroPython, a small Python interpreter it bundles. It handles nearly all of Python, with a
+  MicroPython, a small Python interpreter it bundles. It handles most of Python, with a
   small standard library.
 
 The examples in this section use three more fields on the battery: `serial: str`, such as
@@ -180,7 +180,7 @@ carries on with a bigger integer, as Python does. A method where that can happen
 `@wasm.micropython`.
 
 (mamba)=
-### Compiled: mamba
+### Compiled with mamba
 
 :::{admonition} Not in 1.0.0rc1
 :class: warning
@@ -414,7 +414,7 @@ importing; they only exist for SpiriSynq to read.
 
 WebAssembly works on a stack. Each instruction takes its operands off the stack and pushes its
 result. Above, `f64.const(100)` and `field.get("charge_mah")` push two numbers, `f64.mul()`
-replaces them with their product, and so on. Whatever is left on the stack at the end is the
+replaces them with their product. Whatever is left on the stack at the end is the
 return value.
 
 ### Numbers

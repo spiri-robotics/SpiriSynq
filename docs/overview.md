@@ -10,8 +10,8 @@ each other directly.
 ## The pieces
 
 **Objects.** A syncable object is a dataclass that lives at a *topic*, a slash-separated name
-such as `myhost/robot`. Each field is published on its own key under that topic, e.g.
-`myhost/robot/battery`.
+such as `myhost/robot`. Each field is published on its own key under that topic, for
+example `myhost/robot/battery`.
 
 **Authoritative objects and mirrors.** Exactly one process owns an object: its instance is
 *authoritative*. It answers remote method calls and serves the object's full state to newcomers.
