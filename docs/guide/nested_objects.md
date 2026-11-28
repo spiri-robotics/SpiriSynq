@@ -192,8 +192,13 @@ camera = robot.camera.resolve(Camera)
 
 ```ts
 const robot = await Robot.mirror("myhost/robot");
-console.log(robot.camera?.exposure);
+if (robot.camera && !(robot.camera instanceof Link)) {
+  console.log(robot.camera.exposure);
+}
 ```
+
+A link field can also hold a `Link`, which you can set it to, so check before reading the
+target's fields.
 
 When the link changes, the field holds the new mirror as soon as it has its state; until then it
 holds the old one.

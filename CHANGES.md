@@ -51,6 +51,11 @@
 
 ### Improvements
 
+- **The TypeScript API is checked to type as specified**: `ts/prototype` declares its types and
+  compiles the guide's examples with `tsc --strict` (`make ts-prototype`). Three examples
+  changed with what it found: a WASM remote method's code is `.remote`'s third argument; a link
+  field may hold a `Link`, so code checks before reading the target; and bytes for DOM APIs are
+  `BlobPart`s.
 - **Design and protocol docs, back from v1.** "Design and background" explains why SpiriSynq works
   the way it does: Zenoh with no broker, one owner confirming every write, a key per field, links,
   liveliness, schemas, YAML, WASM, security through Zenoh's access control, and what SpiriSynq

@@ -502,6 +502,19 @@ The bindings:
   are always explicit (a module can't know its npm package); timeouts are in milliseconds.
   Browsers reach the network through a native peer listening on `ws/`: any session can, and
   `synq zenoh serve` runs one.
+- The API types as specified (checked 2026-11-28 with a typing prototype, `ts/prototype`:
+  declarations, and the guide's examples compiled with `tsc --strict`, `make ts-prototype`).
+  `self` is typed through the builder chain, members seeing those declared before them;
+  defaults make arguments optional; `wasm.js(fn)` passed to `.property` or `.method` takes its
+  parameter types from the declared ones; and `synq.fromSchema` infers fields, structs, enums,
+  bytes, on-demand names and remote methods from an `as const` schema. Three things changed:
+  - A WASM remote method's code is `.remote`'s third argument, as for `.method`: as `run`
+    beside `params`, `wasm.js`'s arguments can't be inferred (`params` isn't fixed when the
+    nested call is typed), and come out `never`. `afterCall: wasm.js(...)` is fine.
+  - A link field's type includes `Link`, since a `Link` can be set there, and a mapped type
+    can't read one type and take another; code narrows before reading the target's fields.
+  - Bytes are `Uint8Array<ArrayBuffer>`, which DOM APIs such as `Blob` take, since TypeScript
+    5.7 made `Uint8Array` generic.
 - One declaration per type (2026-11-18): a type is declared once, in one language, and that
   declaration is its only source of truth. Once it leaves the declaring code, its JSON Schema is
   its definition: nothing redeclares a type by hand. Sharing happens at build time, with no

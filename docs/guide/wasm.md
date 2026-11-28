@@ -110,15 +110,18 @@ Callers can't tell whether a remote method is WASM. The difference is on the own
 :sync: typescript
 
 ```ts
-.remote("set_charge_limit", {
-  params: { percent: t.int() },
-  returns: t.int(),
-  run: wasm.js((self, { percent }) => {
+.remote(
+  "set_charge_limit",
+  { params: { percent: t.int() }, returns: t.int() },
+  wasm.js((self, { percent }) => {
     self.charge_limit_percent = Math.max(50, Math.min(percent, 100));
     return self.charge_limit_percent;
   }),
-})
+)
 ```
+
+The code is `.remote`'s third argument, as for `.method` and `.property`, not a `run` beside
+`params`: TypeScript types its arguments from `params` only when it's an argument of its own.
 :::
 ::::
 

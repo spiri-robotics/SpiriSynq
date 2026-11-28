@@ -711,7 +711,7 @@ export const Camera = synq
     },
     async *afterCall(self, replies) {
       let taken_at = 0;
-      const parts: Uint8Array[] = [];
+      const parts: BlobPart[] = [];
       for await (const reply of replies) {
         if (reply.attachment) {
           taken_at = new DataView(reply.attachment.buffer).getFloat64(0, true);

@@ -6,7 +6,7 @@
 # point at it: make VALE=/path/to/vale lint-docs
 VALE ?= vale
 
-.PHONY: help check lint format test docs docs-serve pdf lint-docs clean rust-lint rust-test interpreters
+.PHONY: help check lint format test docs docs-serve pdf lint-docs clean rust-lint rust-test interpreters ts-prototype
 
 help:
 	@echo "make check       lint and test and build docs, as CI does"
@@ -16,6 +16,7 @@ help:
 	@echo "make rust-lint   cargo fmt --check and clippy, for the Rust core"
 	@echo "make rust-test   Rust tests, failing below 100% line and function coverage"
 	@echo "make interpreters rebuild the WASM interpreters spirisynq-extism bundles (needs Nix)"
+	@echo "make ts-prototype type-check the TypeScript API's prototype (needs Nix)"
 	@echo "make docs        build HTML docs into docs/_build/html"
 	@echo "make docs-serve  build docs and serve them on http://127.0.0.1:8000"
 	@echo "make pdf         build the controlled PDF (needs LaTeX: latexmk, texlive, rsvg-convert)"
@@ -83,3 +84,9 @@ clean:
 interpreters:
 	out=$$(nix build .#interpreters --no-link --print-out-paths) \
 		&& install -m 644 $$out/*.wasm rust/spirisynq-extism/interpreters/
+
+# The TypeScript API's typing prototype (ts/prototype): the guide's examples against declared
+# types, with `@ts-expect-error` lines that must not compile. TypeScript comes from nixpkgs.
+ts-prototype:
+	cd ts/prototype && nix shell nixpkgs#typescript -c tsc --noEmit --strict --target es2022 \
+		--module esnext --moduleResolution bundler --lib es2022,dom,esnext.disposable examples.ts
