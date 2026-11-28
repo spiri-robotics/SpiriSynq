@@ -17,6 +17,7 @@ import dataclasses
 import enum
 import importlib.metadata
 import inspect
+import json
 import re
 import types as _types
 import typing
@@ -465,6 +466,58 @@ def _json_value(value: Any):
     if dataclasses.is_dataclass(value) and not isinstance(value, type):
         return _json_value({f.name: getattr(value, f.name) for f in wire_fields(type(value))})
     return _NO_VALUE
+
+
+# --- schema files ---------------------------------------------------------------------------
+
+
+def declared_types(*modules: str) -> list[type]:
+    """The syncable classes declared in the modules named, and in every module of the packages
+    named: not those they import from elsewhere, nor classes built from schemas."""
+    import importlib
+    import pkgutil
+
+    from SpiriSynq.syncable_objects import SyncableObject
+
+    names: list[str] = []
+    for name in modules:
+        module = importlib.import_module(name)
+        names.append(module.__name__)
+        if hasattr(module, "__path__"):
+            names += [m.name for m in pkgutil.walk_packages(module.__path__, f"{name}.")]
+    found: dict[str, type] = {}
+    for name in dict.fromkeys(names):
+        for member in vars(importlib.import_module(name)).values():
+            if (
+                isinstance(member, type)
+                and issubclass(member, SyncableObject)
+                and member.__module__ == name
+                and not member.__dict__.get("_synq_from_schema")
+            ):
+                found.setdefault(f"{name}.{member.__qualname__}", member)
+    return list(found.values())
+
+
+def schema_text(schema: dict) -> str:
+    """A schema as the text of its exported file: JSON, the same for the same schema.
+
+    JSON has no bytes: a compiled module's code (a `wasm` entry's `source`) is its base64."""
+
+    def encode(value):
+        if isinstance(value, bytes):
+            return base64.b64encode(value).decode("ascii")
+        raise TypeError(f"a {type(value).__name__} in a schema has no JSON form")
+
+    return json.dumps(schema, indent=2, ensure_ascii=False, default=encode) + "\n"
+
+
+def read_schema_text(text: str) -> dict:
+    """A schema from the text of its exported file: `schema_text`'s inverse."""
+    schema = json.loads(text)
+    for entry in schema.get("x-wasm", {}).values():
+        if entry.get("loader") == "wasm" and isinstance(entry.get("source"), str):
+            entry["source"] = base64.b64decode(entry["source"])
+    return schema
 
 
 # --- classes from schemas -------------------------------------------------------------------

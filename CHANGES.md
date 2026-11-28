@@ -20,6 +20,12 @@
   defaults and settings, its remote methods to call, and its WASM code, and serves the schema
   unchanged; `links=` gives the classes of linked types. It can't own an object whose remote
   methods it has no code for.
+- **`synq schema export`** writes the schema of every syncable type a project's modules or
+  packages declare, one `<Type>.schema.json` each, with all its WASM code: types they only
+  import, and classes built from schemas, are left out. `--check` writes nothing and fails,
+  listing each file that differs or is missing, to keep exported schemas current in CI. A file
+  already current is left alone. `SpiriSynq.schema` gains `declared_types`, `schema_text` and
+  `read_schema_text`.
 - **Field settings travel in the schema**: `x-priority`, `x-reliable`, `x-ignore-incoming` and
   `x-lazy` on a property, when they aren't the defaults, so a type built from the schema handles
   each field as its declaration says. They were left out before.

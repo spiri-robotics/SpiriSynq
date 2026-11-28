@@ -135,8 +135,18 @@ owner. See [Sharing types between projects](guide/sharing_types.md).
 
 `synq schema export MODULE... --out DIR` imports the Python modules or packages given, and
 writes the schema of every syncable type declared in them, one `<Type>.schema.json` file each,
-with all its WASM code. With `--check`, it writes nothing, and exits with 1, listing the
-types whose files differ from the code.
+with all its WASM code. It imports from the current directory as `python -m` does, and prints a
+`{type, file}` document for each file it writes; a file that's already current is left alone.
+Types the modules only import, and classes built from schemas, are left out. JSON has no bytes,
+so a compiled module's code is written as base64 text.
+
+With `--check`, it writes nothing, and exits with 1 if any file differs from the code, printing a
+`{type, file, state}` document for each, `state` being `differs` or `missing`.
+
+```bash
+synq schema export battery_firmware --out schemas/
+synq schema export battery_firmware --out schemas/ --check    # in CI
+```
 
 `synq schema generate --lang python|ts SCHEMA... --out DIR` writes a module per schema in that
 language, which holds the schema and builds the type from it, with a `.pyi` stub beside each

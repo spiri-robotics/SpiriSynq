@@ -7,11 +7,13 @@ stderr.
 
 import base64
 import json
+import os
 import sys
 import threading
 import time
 from datetime import UTC, datetime
 from enum import StrEnum
+from pathlib import Path
 
 import typer
 from rich.console import Console
@@ -33,6 +35,8 @@ zenoh_app = typer.Typer(help="The zenoh network itself.")
 app.add_typer(zenoh_app, name="zenoh")
 meta_app = typer.Typer(help="Types.")
 app.add_typer(meta_app, name="meta")
+schema_app = typer.Typer(help="Types' schemas as files, at build time: no network needed.")
+app.add_typer(schema_app, name="schema")
 
 console_out = Console(file=sys.stdout, highlight=False)
 """Data, for pipes."""
@@ -580,6 +584,65 @@ def zenoh_serve(
         pass
     finally:
         node.close()
+
+
+# --- schema files --------------------------------------------------------------------------
+
+
+@schema_app.command("export")
+def schema_export(
+    modules: list[str] = typer.Argument(..., help="Modules or packages declaring the types"),
+    out: Path = typer.Option(..., "--out", "-o", help="Directory for the schema files"),
+    check: bool = typer.Option(
+        False, "--check", help="Write nothing; exit 1 if any file differs from the code"
+    ),
+):
+    """Write the schema of every syncable type declared in MODULES: `<Type>.schema.json` each.
+
+    Types the modules import from elsewhere are left to the project that declares them.
+    """
+    from SpiriSynq.schema import declared_types, get_schema, schema_text, type_id
+
+    if os.getcwd() not in sys.path:  # as `python -m` does, so the project's modules import
+        sys.path.insert(0, os.getcwd())
+    try:
+        types = declared_types(*modules)
+    except ImportError as e:
+        fail(f"can't import {e.name or 'a module'}: {e}")
+    files: dict[str, tuple[type, str]] = {}
+    for cls in types:
+        name = f"{cls.__name__}.schema.json"
+        if name in files:
+            other = files[name][0]
+            fail(f"two types would write {name}: {other.__module__}.{other.__qualname__} and "
+                 f"{cls.__module__}.{cls.__qualname__}")  # fmt: skip
+        try:
+            files[name] = (cls, schema_text(get_schema(cls)))
+        except TypeError as e:
+            fail(str(e))
+    if not files:
+        console_err.print(f"[dim]No syncable types are declared in {', '.join(modules)}[/dim]")
+        return
+    changed = 0
+    for name, (cls, text) in sorted(files.items()):
+        path = out / name
+        current = path.read_text() if path.is_file() else None
+        if current == text:
+            continue
+        changed += 1
+        if check:
+            state = "missing" if current is None else "differs"
+            document({"type": type_id(cls), "file": str(path), "state": state})
+            continue
+        out.mkdir(parents=True, exist_ok=True)
+        path.write_text(text)
+        document({"type": type_id(cls), "file": str(path)})
+    if check and changed:
+        fail(f"{changed} of {len(files)} schema files differ from the code: run it without --check")
+    if check:
+        console_err.print(f"[dim]All {len(files)} schema files are current[/dim]")
+    else:
+        console_err.print(f"[dim]{changed} written, {len(files) - changed} already current[/dim]")
 
 
 # --- meta ----------------------------------------------------------------------------------
