@@ -72,6 +72,7 @@ docs = [
     "sphinx>=9.2.0",
     # Document control, PDF footer and naming, safety panels: the same extension
     # every Spiri manual uses. https://github.com/spiri-robotics/spiri-docs-tooling
+    "sphinx-design>=0.8.0",
     "spiri-docs>=0.2.0",
 ]
 examples = [

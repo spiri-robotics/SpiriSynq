@@ -35,6 +35,25 @@
   the calling thread, in an event loop of their own, not on a SpiriSynq thread; only a blocking
   call made on a running loop still sends them to one.
 
+### Improvements
+
+- **One guide for every language.** The Python pages are now the guide: language-neutral prose,
+  with each example in a tab per language (sphinx-design). Choosing a language switches every
+  example, on every page. Writing WASM in Python (mamba, MicroPython, `@wasm.asm`) and moving
+  from v1 stay Python-only pages.
+- **TypeScript, specified.** Every guide page has a TypeScript tab: the API of the browser binding,
+  ahead of its code. Types are declared with a schema builder (`synq.type(...).fields(...)`,
+  `.remote(...)`, `.onMirror(...)`…), which TypeScript infers static types from, and WASM code is
+  a plain function shipped as its source (`wasm.js`). "Languages" compares the two full
+  languages.
+- **One declaration per type, shared as schemas.** A type is declared once, in one language;
+  every other project uses its JSON Schema. The new guide page "Sharing types between projects"
+  specifies the build-time flow: `synq schema export` (and `spirisynq schema export` for
+  TypeScript) writes each declared type's schema, with all its WASM code, and `--check` keeps the
+  files current in CI; `schema generate --lang python|ts` writes a module per schema that builds
+  the type from it, typed for each language's checker. `class_from_schema` and `synq.fromSchema`
+  build a type from a schema.
+
 ## v1.0.0rc1
 
 ### Features

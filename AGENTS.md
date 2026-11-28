@@ -30,6 +30,11 @@ with `uv` (`uv.lock` is committed). Generated from the SpiriProjectTemplates cop
 - The docs are a controlled document (spiri-docs, as for every Spiri manual): `revisions.yaml`
   is the only place the document's revision is written. Revise it when what the docs say
   changes; it's separate from the package version.
+- `docs/guide/` is shared by every full language (Python, TypeScript): the same pages and headings
+  for each, language-neutral prose, and anything language-specific (API names, examples, prose)
+  in a `tab-set` with `:sync-group: lang` and one `tab-item` per language (`:sync: python`,
+  `:sync: typescript`). No headings inside tabs. Pages for one language only go in
+  `docs/<language>/`. The docs lead the code: a language's tabs are its specification.
 - The template owns the versions it ships (base dependencies, workflow actions, the uv image)
   and bumps them weekly; take them with `uvx copier update` and `uv lock`, not by hand.
 - Every change gets a categorized entry in `CHANGES.md` (Features / Fixes / Improvements /

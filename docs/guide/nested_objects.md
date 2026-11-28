@@ -1,0 +1,278 @@
+# Nested objects and links
+
+A field can hold another syncable object:
+
+::::{tab-set}
+:sync-group: lang
+
+:::{tab-item} Python
+:sync: python
+
+```python
+from dataclasses import dataclass, field
+
+from SpiriSynq.syncable_objects import SyncableObject
+
+
+@dataclass
+class Camera(SyncableObject):
+    exposure: float = 0.01
+
+
+@dataclass
+class Robot(SyncableObject):
+    camera: Camera | None = None
+```
+:::
+
+:::{tab-item} TypeScript
+:sync: typescript
+
+`t.link(Type)` declares a field that holds an object of that type:
+
+```ts
+import { synq, t } from "spirisynq";
+
+export const Camera = synq
+  .type("Camera", { id: "a1f3c5e7-9b2d-4f6a-8c0e-2d4f6a8c0e13:1" })
+  .fields({ exposure: t.float().default(0.01) });
+
+export const Robot = synq
+  .type("Robot", { id: "c4a7e2f1-8b3d-4c6e-9a1f-5d2b7e0c4a96:1" })
+  .fields({ camera: t.link(Camera).optional() });
+```
+:::
+::::
+
+Each syncable object is published once, at its own topic. The parent doesn't copy the child's
+state: on the wire, the parent's field is a *link*, the child's topic:
+
+```yaml
+camera: !Link myhost/robot/camera
+```
+
+The parent's schema says only that `camera` is a link to a `Camera`. The child's fields are in
+the child's own schema, and a mirror fetches the child's state from the child's owner.
+
+## Assigning a child
+
+::::{tab-set}
+:sync-group: lang
+
+:::{tab-item} Python
+:sync: python
+
+```python
+robot = Robot("./robot", synq_authoritive=True)
+robot.camera = Camera("./robot/camera", synq_authoritive=True)
+robot.camera.exposure = 0.02   # published on myhost/robot/camera/exposure
+```
+:::
+
+:::{tab-item} TypeScript
+:sync: typescript
+
+```ts
+const robot = await Robot.own("./robot");
+robot.camera = await Camera.own("./robot/camera");
+robot.camera.exposure = 0.02;   // published on myhost/robot/camera/exposure
+```
+:::
+::::
+
+By default a child's topic is its parent's topic followed by the field name:
+`myhost/robot/camera`. A link can point anywhere, though; the child doesn't have to live under
+its parent.
+
+:::{note}
+Children don't yet get their default topic automatically. Give each child its topic when you
+create it, as above.
+:::
+
+## Objects, mirrors and links are interchangeable
+
+A field holding a syncable object accepts any of:
+
+- an authoritative object;
+- a mirror of an object owned elsewhere;
+- a link to a topic.
+
+::::{tab-set}
+:sync-group: lang
+
+:::{tab-item} Python
+:sync: python
+
+```python
+from SpiriSynq.link import Link
+
+robot.camera = Camera("./robot/camera", synq_authoritive=True)  # owned here
+robot.camera = Camera.from_topic("otherhost/camera")             # owned elsewhere
+robot.camera = Link("otherhost/camera")                          # just the topic
+```
+:::
+
+:::{tab-item} TypeScript
+:sync: typescript
+
+```ts
+import { Link } from "spirisynq";
+
+robot.camera = await Camera.own("./robot/camera");       // owned here
+robot.camera = await Camera.mirror("otherhost/camera");  // owned elsewhere
+robot.camera = new Link("otherhost/camera");             // just the topic
+```
+:::
+::::
+
+All three are published the same way, as a link to the object's topic.
+
+## Reassigning and closing
+
+Assigning a new value to the field replaces the old one. The field no longer holds the old
+object, but it isn't closed by that.
+
+::::{tab-set}
+:sync-group: lang
+
+:::{tab-item} Python
+:sync: python
+
+If nothing else refers to the old object, Python garbage-collects it, which closes it.
+:::
+
+:::{tab-item} TypeScript
+:sync: typescript
+
+The old object stays open until you close it. Close it if nothing else uses it:
+
+```ts
+const old = robot.camera;
+robot.camera = await Camera.own("./robot/camera2");
+await old?.synq.close();
+```
+:::
+::::
+
+Children outlive their parents. Closing `robot` leaves `robot.camera` open, and its owner keeps
+serving it.
+
+## Mirrors follow links
+
+When you mirror the parent, the mirror follows its links by default: `mirror.camera` is a mirror
+of the camera, so you can reach through the tree. When the link changes on the owner, the mirror
+switches to mirroring the new target.
+
+Following can be turned off. The mirror's link fields then hold links, which you can resolve
+yourself.
+
+::::{tab-set}
+:sync-group: lang
+
+:::{tab-item} Python
+:sync: python
+
+```python
+robot = Robot.from_topic("myhost/robot")
+print(robot.camera.exposure)
+```
+
+To turn following off, pass `follow_links=False`. The link fields then hold `Link`s:
+
+```python
+robot = Robot.from_topic("myhost/robot", follow_links=False)
+camera = robot.camera.resolve(Camera)
+```
+:::
+
+:::{tab-item} TypeScript
+:sync: typescript
+
+`Robot.mirror` resolves once the links it follows are mirrored too:
+
+```ts
+const robot = await Robot.mirror("myhost/robot");
+console.log(robot.camera?.exposure);
+```
+
+When the link changes, the field holds the new mirror as soon as it has its state; until then it
+holds the old one.
+
+To turn following off, pass `{ followLinks: false }`. The link fields then hold `Link`s:
+
+```ts
+const robot = await Robot.mirror("myhost/robot", { followLinks: false });
+const camera = await robot.camera?.resolve(Camera);
+```
+:::
+::::
+
+## Collections of children
+
+A list or map of syncable objects is a collection of links:
+
+::::{tab-set}
+:sync-group: lang
+
+:::{tab-item} Python
+:sync: python
+
+```python
+@dataclass
+class Fleet(SyncableObject):
+    robots: dict[str, Robot] = field(default_factory=dict)
+```
+:::
+
+:::{tab-item} TypeScript
+:sync: typescript
+
+```ts
+export const Fleet = synq
+  .type("Fleet", { id: "7b9d1f3a-5c2e-4a8b-9d6f-1e3a5c7b9d24:1" })
+  .fields({ robots: t.map(t.link(Robot)) });
+```
+:::
+::::
+
+On the wire, `robots` is a mapping from names to links. A mirror of the fleet follows each link.
+
+## When a link can't be followed
+
+- **The target has the wrong type.** A link to something that isn't a `Camera` in a
+  `Camera` field is bad incoming data, handled like any other (see
+  [Bad incoming data](objects.md#bad-incoming-data)).
+- **Nobody serves the topic.** The field holds a not-found placeholder, which carries the link's
+  topic. It isn't retried on its own. Rebind it to try again, for example once the owner has
+  started; on success the field holds a mirror.
+
+::::{tab-set}
+:sync-group: lang
+
+:::{tab-item} Python
+:sync: python
+
+The placeholder is an `ObjectNotFound`:
+
+```python
+from SpiriSynq.link import ObjectNotFound
+
+if isinstance(robot.camera, ObjectNotFound):
+    robot.camera.rebind()
+```
+:::
+
+:::{tab-item} TypeScript
+:sync: typescript
+
+The placeholder is an `ObjectNotFound`, so a followed link field's type includes it:
+
+```ts
+import { ObjectNotFound } from "spirisynq";
+
+if (robot.camera instanceof ObjectNotFound) {
+  await robot.camera.rebind();
+}
+```
+:::
+::::

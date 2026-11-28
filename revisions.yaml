@@ -40,3 +40,12 @@ revisions:
       synq command line again, and QoS for one value.
     author: Spiri Robotics
     draft: true
+  - revision: "0.5"
+    date: 2026-11-23
+    summary: >-
+      Turns the Python pages into a guide for every language, with an example tab per language,
+      specifies TypeScript, a full language that declares types, in its own tabs, specifies
+      sharing a type between projects and languages as its exported schema, and specifies where
+      Python delivers changes: a thread pool, or an asyncio loop.
+    author: Spiri Robotics
+    draft: true

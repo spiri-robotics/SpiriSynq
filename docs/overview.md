@@ -1,8 +1,8 @@
 # Overview
 
-SpiriSynq keeps objects in sync across processes, machines and languages. You write a Python
-dataclass, give an instance a topic, and every other process that mirrors that topic sees its
-fields change. Other processes can call its methods, too.
+SpiriSynq keeps objects in sync across processes, machines and languages. You declare a type, as
+a Python dataclass or a TypeScript schema, give an instance a topic, and every other process that
+mirrors that topic sees its fields change. Other processes can call its methods, too.
 
 SpiriSynq runs over [Zenoh](https://zenoh.io). It doesn't need a router: peers on a network find
 each other directly.
@@ -42,8 +42,8 @@ what other processes, other languages and SpiriSynq's own core know about your t
 
 ## The Rust core
 
-The protocol is implemented once, in a Rust library. The Python package is a binding over it. As
-a Python user you write ordinary dataclasses; the binding turns each class into a JSON Schema
-and hands it to the core, which works out the object's keys from the schema and does the
-networking. Bindings for other languages use the same core and the same schemas, so a Python
-object can be mirrored from any of them.
+The protocol is implemented once, in a Rust library. Each language's package is a binding over it.
+You declare types the way your language does; the binding turns each type into a JSON Schema and
+hands it to the core, which works out the object's keys from the schema and does the networking.
+Every binding uses the same core and the same schemas, so an object can be mirrored from any of
+them, whichever language declared its type.

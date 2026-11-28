@@ -107,7 +107,8 @@ routers and peers by default (`--routers/--no-routers`, `--peers/--no-peers`,
 choose the multicast address or interface.
 
 `synq zenoh serve` runs a zenoh peer, until you stop it, for browsers to connect to: a browser
-can't find peers or listen for connections itself. The peer finds the rest of the network as any
+can't find peers or listen for connections itself (see
+[Getting started](guide/getting_started.md)). The peer finds the rest of the network as any
 SpiriSynq process does, and routes for the browsers connected to it. It prints its zenoh id and
 where it listens, as one YAML document.
 
@@ -125,6 +126,28 @@ for WebSockets on port 10000. `--config` takes zenoh's configuration, as JSON5, 
 
 `synq zenoh serve` isn't in 1.0.0rc1. Until then, any process can listen for browsers with
 zenoh's configuration: `Session({"listen": {"endpoints": ["ws/0.0.0.0:10000"]}})`.
+:::
+
+## Schemas and code generation
+
+Both commands work on code and files, at build time: neither needs the network or a running
+owner. See [Sharing types between projects](guide/sharing_types.md).
+
+`synq schema export MODULE... --out DIR` imports the Python modules or packages given, and
+writes the schema of every syncable type declared in them, one `<Type>.schema.json` file each,
+with all its WASM code. With `--check`, it writes nothing, and exits with 1, listing the
+types whose files differ from the code.
+
+`synq schema generate --lang python|ts SCHEMA... --out DIR` writes a module per schema in that
+language, which holds the schema and builds the type from it, with a `.pyi` stub beside each
+Python module for type checkers. Links to types with no schema among those given hold objects
+whose fields it doesn't know, and it warns about each. The generator is the Rust core's, so
+`npx spirisynq schema generate`, in the TypeScript package, writes the same modules.
+
+:::{admonition} Not in 1.0.0rc1
+:class: warning
+
+`synq schema export` and `synq schema generate` aren't in 1.0.0rc1.
 :::
 
 ## Tab completion

@@ -23,10 +23,11 @@ Keeps Python dataclass instances in sync across processes, machines and language
 :::{admonition} These docs describe SpiriSynq v2
 :class: note
 
-SpiriSynq v2 moves the protocol into a Rust core, with Python as a binding on top. These pages
-describe v2 as a Python user sees it. They were written ahead of the code, as the specification
-it had to meet: the parts that aren't in 1.0.0rc1 yet, and the few that aren't designed yet, say
-so.
+SpiriSynq v2 moves the protocol into a Rust core, with each language as a binding on top. The
+guide describes v2 as a user of each language sees it: choose a language in any example's tabs,
+and every page follows. These pages were written ahead of the code, as the specification it had
+to meet: the parts that aren't in 1.0.0rc1 yet, and the few that aren't designed yet, say so. The
+TypeScript binding isn't built yet at all: its tabs are its specification.
 :::
 
 ```{toctree}
@@ -38,24 +39,26 @@ overview
 ```{toctree}
 :maxdepth: 2
 :numbered:
-:caption: Python
+:caption: Guide
 
-python/getting_started
-python/objects
-python/nested_objects
-python/liveliness
-python/methods
-python/remote_methods
-python/callbacks
-python/wasm
-python/migration
+guide/getting_started
+guide/objects
+guide/nested_objects
+guide/liveliness
+guide/methods
+guide/remote_methods
+guide/callbacks
+guide/wasm
+guide/sharing_types
 ```
 
 ```{toctree}
 :maxdepth: 2
-:caption: Other languages
+:caption: Languages
 
 languages
+python/wasm
+python/migration
 ```
 
 ```{toctree}

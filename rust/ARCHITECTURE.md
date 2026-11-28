@@ -460,7 +460,7 @@ Built for properties and methods, with every loader (2026-11-12).
 
 ## Language targets
 
-Decided 2026-11-17, in tiers:
+Decided 2026-11-17, in tiers; TypeScript moved to tier 1 on 2026-11-18:
 
 - **Tier 1: Python and TypeScript.** Types are declared in either, and both own and mirror. The
   docs' guide is shared: the same pages, language-neutral prose, and a tab per language for
@@ -483,8 +483,36 @@ The bindings:
   Native zenoh has a `ws/` link, so any native peer (drone, ground station) can listen for
   browsers directly. The core can't assume Tokio or threads. WASM methods sit behind a host
   abstraction (wasmtime natively, the browser's own engine in the browser).
-- Tier-2 users only mirror types defined in Python, for now. Defining their own types comes
-  later.
+- TypeScript's API (decided 2026-11-18, specified in the guide's TypeScript tabs): types are
+  declared with a fluent schema builder, `synq.type(name, { id }).fields({...})`, then
+  `.property`, `.method`, `.remote`, `.remoteRaw`, `.onOwner`, `.onMirror` and `.hooks`, each
+  step typed by the ones before it, so the schema is the definition and TypeScript infers the
+  static type from it (types erase at run time, so nothing else could produce a schema). Every
+  function takes the object as `self`, its first parameter, never `this`: that is the
+  JavaScript loader's own convention, so `wasm.js(fn)` ships the function's source as it is,
+  wrapped to take its arguments as one object. Methods take one arguments object, by name, as
+  remote arguments travel. Names are the schema's, not camelCased. An object's own API is on one
+  reserved key, `obj.synq`, so it can't collide with a field. Everything that crosses the
+  network is async; nothing closes on garbage collection (no reliable finalizers); type ids
+  are always explicit (a module can't know its npm package); timeouts are in milliseconds.
+  Browsers reach the network through a native peer listening on `ws/`: any session can, and
+  `synq zenoh serve` runs one.
+- One declaration per type (2026-11-18): a type is declared once, in one language, and that
+  declaration is its only source of truth. Once it leaves the declaring code, its JSON Schema is
+  its definition: nothing redeclares a type by hand. Sharing happens at build time, with no
+  network: the declaring project exports its schemas (`synq schema export`, `spirisynq schema
+  export`; `--check` in CI keeps them current), each complete with all its WASM code, and every
+  other project generates a module per schema from those files (`schema generate --lang
+  python|ts`). A generated module embeds the schema and builds the type from it
+  (`class_from_schema` / `synq.fromSchema`, plus a `.pyi` stub for Python type checkers; for
+  TypeScript, the schema as an `as const` literal, so its static type is inferred). The
+  generator lives in `spirisynq-schema`, so every language's CLI generates the same modules. A
+  type built from a schema has its fields, remote methods to call and WASM code, not its plain
+  code, so it can own an object only when the owner's code is all WASM. Schemas fetched from an
+  owner at run time (`from_topic_untyped`, `mirrorUntyped`) are for tools, not for building
+  against.
+- Tier-2 users only mirror types defined in a tier-1 language, for now. Defining their own types
+  comes later.
 - YAML is parsed and emitted in the Rust core, never by the binding, so every language reads the
   wire the same way (no third-party C++ YAML parsers). Bindings receive a parsed value tree, YAML
   tags included, and build their native values from it.

@@ -46,7 +46,7 @@ annotation, so there's nothing to register:
 
 v1's `Codec` classes, registered on the session and chosen by Python type, are replaced by a pair
 of methods on the class, per field: `<field>_before_send` and `<field>_after_receive`. They choose
-the payload, encoding and attachment themselves. See [Custom encoding](objects.md#custom-encoding).
+the payload, encoding and attachment themselves. See [Custom encoding](../guide/objects.md#custom-encoding).
 
 | v1 | v2 |
 | --- | --- |
@@ -57,7 +57,7 @@ the payload, encoding and attachment themselves. See [Custom encoding](objects.m
 ## Field and object settings
 
 Settings are per field, as class attributes named after the field. See
-[Field settings](objects.md#field-settings).
+[Field settings](../guide/objects.md#field-settings).
 
 | v1 | v2 |
 | --- | --- |
@@ -65,7 +65,7 @@ Settings are per field, as class attributes named after the field. See
 | `SynqQoS(congestion_control=zenoh.CongestionControl.BLOCK)` | `<field>_reliability = qos.reliable` |
 | `synq_publish = False` | Gone: an owner always publishes. Keep a field local with `synq_skip_sync`. |
 | `synq_receive = False` | `<field>_ignore_incoming = True` on each field that should ignore mirrors' writes. |
-| `synq_lazy_publish = True` | `<field>_lazy = True`: published only while someone listens. For streams, such as camera frames, `<field>_on_demand = True` (see [Streams: on-demand fields](objects.md#streams-on-demand-fields)). |
+| `synq_lazy_publish = True` | `<field>_lazy = True`: published only while someone listens. For streams, such as camera frames, `<field>_on_demand = True` (see [Streams: on-demand fields](../guide/objects.md#streams-on-demand-fields)). |
 | `synq_skip_sync`, `synq_skip_rehydrate` | Unchanged. |
 | `synq_session` default: the session at creation | `None` until the object starts syncing, then its session. |
 
@@ -75,17 +75,17 @@ Settings are per field, as class attributes named after the field. See
 | --- | --- |
 | `synq_signal_unknown_path`, `synq_signal_type_mismatch` | `synq_signal_bad_data(path, reason)` |
 | `synq_signal_missing_parent` | Gone: a value for a nested dataclass that's `None` is bad data. |
-| `synq_signal_tombstone`, `synq_is_deleted` | `synq_signal_alive(alive)` and `synq_alive`. See [Liveliness](liveliness.md). |
+| `synq_signal_tombstone`, `synq_is_deleted` | `synq_signal_alive(alive)` and `synq_alive`. See [Liveliness](../guide/liveliness.md). |
 | `synq_mtime` | Gone. |
-| Callbacks on zenoh's background thread, never on asyncio's loop | Each object's changes are delivered in order, one at a time, on the session's thread pool, or on an asyncio loop with `Session(loop=...)`. Signal handlers can be `async def`. See [Where callbacks run](callbacks.md#threads-and-asyncio). |
-| Callbacks connected to `events` that set fields | Still work. For logic that should run however a field changes, `@on_change.owner` and `@on_change.mirror` (see [Reacting to changes](callbacks.md)). |
+| Callbacks on zenoh's background thread, never on asyncio's loop | Each object's changes are delivered in order, one at a time, on the session's thread pool, or on an asyncio loop with `Session(loop=...)`. Signal handlers can be `async def`. See [Where callbacks run](../guide/callbacks.md#where-callbacks-run). |
+| Callbacks connected to `events` that set fields | Still work. For logic that should run however a field changes, `@on_change.owner` and `@on_change.mirror` (see [Reacting to changes](../guide/callbacks.md)). |
 
 ## Nested objects become links
 
 A field that holds another `SyncableObject` holds a link to it: the child is an object of its own,
 on its own topic, and a mirror of the parent holds a mirror of the child. Fields that hold plain
 dataclasses still sync field by field, as in v1. See
-[Nested objects and links](nested_objects.md).
+[Nested objects and links](../guide/nested_objects.md).
 
 ## Remote methods
 
@@ -104,7 +104,7 @@ dataclasses still sync field by field, as in v1. See
 | `RpcException(message, topic)` | `RpcException(kind, message, topic)`: `kind` is the exception's type on the owner. |
 
 The schema lists methods under `x-remote-methods`, not `x-rpc-endpoints`. See
-[Remote methods](remote_methods.md).
+[Remote methods](../guide/remote_methods.md).
 
 ## Sessions
 
@@ -112,7 +112,7 @@ The schema lists methods under `x-remote-methods`, not `x-rpc-endpoints`. See
 | --- | --- |
 | A default session opened on import | Opened on first use. |
 | `Session(config=zenoh.Config(...))` | `Session(config)`, with zenoh's configuration as a dict or JSON5 text. |
-| `session.zenoh_session` | Gone: SpiriSynq no longer uses the `eclipse-zenoh` package. For plain zenoh, see [Escape hatches](objects.md#escape-hatches). |
+| `session.zenoh_session` | Gone: SpiriSynq no longer uses the `eclipse-zenoh` package. For plain zenoh, see [Escape hatches](../guide/objects.md#escape-hatches). |
 | `SpiriSynq.shutdown` | Gone: sessions close at exit by themselves, or with `session.close()`. |
 | `session.source_info()` | Gone. |
 

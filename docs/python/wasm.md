@@ -1,140 +1,11 @@
-# Writing code in WASM
+# WASM in Python
 
-Everything on the previous pages, from properties to callbacks, is plain Python. Plain Python
-runs only in Python processes that import your class. The battery's ground station is written in
-Rust, and its dashboard in JavaScript: they have the `Battery` type's schema, but not its code.
+[Writing code in WASM](../guide/wasm.md) covers what WASM code is for and how it travels. This
+page covers writing it in Python: as Python, compiled with mamba or run in MicroPython, or as
+WebAssembly instructions written with Python syntax.
 
-WASM fixes that. Put a `@wasm` decorator directly under the others, and SpiriSynq ships the code
-with the type:
-
-```python
-from SpiriSynq import wasm
-
-@dataclass
-class Battery(SyncableObject):
-    charge_mah: float = 0.0
-    capacity_mah: float = 5000.0
-
-    @property
-    @wasm.python
-    def percent(self) -> float:
-        return 100 * self.charge_mah / self.capacity_mah
-```
-
-Now the JavaScript dashboard reads `percent` the same way a Python script does, and gets the same
-number.
-
-The code runs in WebAssembly, with [Extism](https://extism.org), in every process, Python
-included. `@wasm.python` is one of several languages you can write it in; see
-[Choosing a language](#choosing-a-language).
-
-## What WASM gives you
-
-What you gain depends only on where the code runs (see
-[the table in the overview](../overview.md#the-pieces)):
-
-- **Code that runs on mirrors, or wherever it's used, goes in the type's schema.** Every mirror
-  gets it with the type and runs it, in any language. That's what `percent` above shows: the
-  JavaScript dashboard reads it without anyone writing it in JavaScript. The same goes for
-  `before_call` and `after_call`, `before_send` and `after_receive`, and `@on_change.mirror`, so a
-  dashboard in any language checks arguments, decodes fields and smooths values the way a Python
-  mirror does.
-- **Code that runs only on the owner never goes in the schema.** Mirrors don't need it. Writing it
-  in WASM makes the owner portable instead: an owner rewritten in another language runs the same
-  code.
-
-### A portable owner
-
-:::{admonition} Not in 1.0.0rc1
-:class: warning
-
-WASM code that runs on the owner, remote methods and `@on_change.owner` callbacks, isn't in
-1.0.0rc1: a class with any raises `NotImplementedError` when it's defined. WASM properties and
-methods, `@on_change.mirror` callbacks, field hooks and call hooks work.
-:::
-
-Callers can't tell whether a remote method is WASM. The difference is on the owner's side:
-
-```python
-    @remote_method
-    @wasm.python
-    def set_charge_limit(self, percent: int) -> int:
-        self.charge_limit_percent = max(50, min(percent, 100))
-        return self.charge_limit_percent
-```
-
-Next year the battery monitor is going to be firmware written in Rust. A method written in plain
-Python would have to be rewritten for it; this one moves with the type.
-
-A WASM method can only touch fields, not hardware. So `set_charge_limit` sets
-`charge_limit_percent`, and the owner's own code reacts to that field changing (see
-[Signals on `events`](callbacks.md#signals-on-events)). For the same reason, most
-[raw remote methods](remote_methods.md#raw-remote-methods) stay plain Python: they usually exist to
-talk to hardware.
-
-Use WASM on the owner for the logic that defines how the object behaves, such as rules, limits and
-state changes, when it should outlive the language the owner is written in today.
-
-## Rules for WASM code
-
-- **`self` holds the object's fields, and nothing else.** A WASM method can read and set the
-  fields declared on the class, and read its WASM properties. It can't see other attributes,
-  such as `self._device`, or call plain Python methods.
-- **It reaches the network only through fields.** Setting a field is the only effect WASM code
-  has outside itself. Owner-side code that needs hardware or the network stays plain Python, and
-  reacts to the fields WASM code sets.
-- **The function must stand alone.** SpiriSynq ships the function's source, not your module, so
-  it can't use variables from around it. It can import only what the bundled interpreter
-  provides. SpiriSynq checks this when the class is defined, and raises if the function breaks
-  the rule.
-- **It always runs in WASM**, in Python processes too, so it behaves the same everywhere.
-- **It blocks.** WASM code runs off the event loop, so waiting inside it doesn't hold anything
-  else up. See [Async](#async).
-- Arguments and return values must be types SpiriSynq can serialize.
-
-### Async
-
-WASM code itself is never async: SpiriSynq runs it off the event loop, and it blocks while it
-waits. You can still write it either way:
-
-- **Written with `async def`**, a WASM method stays async to Python callers: calling it gives an
-  awaitable, as for any `async def`. When the class is defined, SpiriSynq turns the body into its
-  blocking form for WASM: `async def` becomes `def`, `async for` becomes `for`, and `await x`
-  becomes `x`.
-- **Written with `def`**, it's an ordinary blocking method to Python callers.
-
-So the [hooks on the caller](remote_methods.md#hooks-on-the-caller) can be moved into WASM
-unchanged. In WASM, `after_call` runs as a plain generator: `for reply in replies:` waits for each
-reply, and each `yield` hands a result to the caller.
-
-```python
-    @voltage_history.after_call
-    @wasm.python
-    async def voltage_history(self, replies: AsyncIterator[Reply]) -> AsyncIterator[list[float]]:
-        async for reply in replies:
-            yield [round(v, 2) for v in reply.decode()]
-```
-
-This is the same hook as on the remote methods page, with `@wasm.python` added. Written with
-`def` and a plain `for`, it does the same thing.
-
-Lua and JavaScript write `after_call` with their own generators: a coroutine in Lua, `function*`
-in JavaScript.
-
-## Choosing a language
-
-SpiriSynq bundles every runtime below, so every process can run every `@wasm` method, whatever
-language the process itself is written in:
-
-| Decorator | Runs as | Start-up | Use it for |
-| --- | --- | --- | --- |
-| `@wasm.python` | Compiled if it can be, else interpreted | Instant, or about 1 ms | The default: most methods, written in the language the class is in. |
-| `@wasm.lua` | Lua 5.4 | Milliseconds | Small scripts, for people who already write Lua. |
-| `@wasm.javascript` | QuickJS | Milliseconds | Code shared with a JavaScript dashboard or web app. |
-| `@wasm.asm` | WebAssembly text | Instant | Tiny, hot methods, written instruction by instruction. |
-| `@wasm.module` | Your compiled module | Instant | Code written in a compiled language, such as Rust, Zig or C. |
-
-All the interpreters together add less than 1 MiB, compressed, to SpiriSynq.
+SpiriSynq reads the function's source when the class is defined. A function that uses variables
+from around it, or imports what its interpreter doesn't provide, raises then.
 
 :::{admonition} Not in 1.0.0rc1
 :class: warning
@@ -142,10 +13,8 @@ All the interpreters together add less than 1 MiB, compressed, to SpiriSynq.
 The mamba compiler isn't built yet, so in 1.0.0rc1 `@wasm.python` always ships the function's
 source for MicroPython, and `@wasm.mamba` and `@wasm.asm` raise `NotImplementedError`. To write
 WebAssembly by hand, use `@wasm.wat`: it takes the text of a WebAssembly module that exports the
-method's name, as `@wasm.lua` takes Lua (see [How the code travels](#how-the-code-travels)).
+method's name, as `@wasm.lua` takes Lua.
 :::
-
-## Python
 
 `@wasm.python` takes an ordinary Python function. SpiriSynq runs it one of two ways:
 
@@ -156,11 +25,11 @@ method's name, as `@wasm.lua` takes Lua (see [How the code travels](#how-the-cod
   MicroPython, a small Python interpreter it bundles. It handles most of Python, with a
   small standard library.
 
-The examples in this section use three more fields on the battery: `serial: str`, such as
+The examples on this page use three more fields on the battery: `serial: str`, such as
 `"BAT-2024-00172"`; `firmware: str`, the battery's firmware report as JSON; and
 `cell_voltages: list[float]`.
 
-### How the choice is made
+## How the choice is made
 
 `@wasm.python` tries mamba first. If the function compiles, it ships compiled; if not, it ships as
 source for MicroPython. Trying costs a few milliseconds, once, when the class is defined. A fully
@@ -180,7 +49,7 @@ carries on with a bigger integer, as Python does. A method where that can happen
 `@wasm.micropython`.
 
 (mamba)=
-### Compiled with mamba
+## Compiled: Mamba
 
 :::{admonition} Not in 1.0.0rc1
 :class: warning
@@ -233,7 +102,7 @@ a mamba function compiles, it gives the same answer as the same function run as 
 
 With `@wasm.python`, a refused function isn't an error: it runs in MicroPython instead.
 
-### Interpreted: MicroPython
+## Interpreted: MicroPython
 
 MicroPython runs whatever mamba can't compile: code that uses the standard library, `dict`,
 `try`, or no annotations. These need regular expressions, JSON and dictionaries, so they run in
@@ -275,7 +144,7 @@ mirror.weakest_cells(2)      # {3: 3.52, 1: 3.69}
 
 Imports go inside the function, because SpiriSynq ships the function, not your module.
 
-#### What MicroPython has
+### What MicroPython has
 
 MicroPython implements most of the Python language, and a small standard library:
 
@@ -293,7 +162,7 @@ A method that runs in MicroPython runs there in Python processes too, never in C
 works in your tests, it works the same way on every mirror.
 
 (micropython-version)=
-#### Checking the version
+### Checking the version
 
 SpiriSynq bundles one version of MicroPython, and newer releases of SpiriSynq bundle newer ones. A
 method that depends on the version can check `sys.implementation.version`, MicroPython's own
@@ -309,75 +178,6 @@ version, and raise or adapt:
         ...
 ```
 
-## Lua and JavaScript
-
-`@wasm.lua` and `@wasm.javascript` take the function's source as a string. They go on an empty
-method, whose signature says what the function takes and returns. The source defines a function
-with the method's name:
-
-```python
-    @property
-    @wasm.lua("""
-        function percent(self)
-          return 100 * self.charge_mah / self.capacity_mah
-        end
-    """)
-    def percent(self) -> float: ...
-```
-
-`self` is a table of the object's fields. The function's other parameters are the method's, in
-order:
-
-```python
-    @wasm.lua("""
-        function minutes_left(self, draw_a)
-          return (self.charge_mah / 1000) / draw_a * 60
-        end
-    """)
-    def minutes_left(self, draw_a: float) -> float: ...
-```
-
-Assigning to a field of `self` sets the field, as in Python. Here is the mirror callback from
-[Reacting to changes](callbacks.md#callbacks-on-mirrors), in Lua:
-
-```python
-    @on_change.mirror("current_a")
-    @wasm.lua("""
-        function smooth_current(self, value)
-          self.smoothed_current_a = 0.9 * self.smoothed_current_a + 0.1 * value
-        end
-    """)
-    def smooth_current(self, value: float) -> None: ...
-```
-
-How fields look in Lua:
-
-| Python | Lua |
-| --- | --- |
-| `int` | integer |
-| `float` | float |
-| `bool` | boolean |
-| `str`, `bytes` | string |
-| `None` | `nil` |
-| `list` | table, indexed from 1 |
-| `dict` | table |
-
-`@wasm.javascript` works the same way, with a JavaScript function. `self` is an object, `list` is
-an array, `bytes` is a `Uint8Array`, and `int` is a number, or a `BigInt` when it doesn't fit in
-one exactly.
-
-```python
-    @property
-    @wasm.javascript("""
-        function percent(self) {
-          return 100 * self.charge_mah / self.capacity_mah;
-        }
-    """)
-    def percent(self) -> float: ...
-```
-
-For longer code, keep it in a file: `@wasm.lua(file="battery.lua")`. The path is relative to the
-file that defines the class.
 
 ## WebAssembly text: `@wasm.asm`
 
@@ -393,7 +193,7 @@ anywhere `@wasm.python` does. Like mamba, it needs no interpreter, so it is tiny
 and runs fast. Mamba covers most of what you'd write this way; use `@wasm.asm` when you want
 control over every instruction.
 
-Here is the battery's `percent` property (see [Methods and properties](methods.md)) in WebAssembly:
+Here is the battery's `percent` property (see [Methods and properties](../guide/methods.md)) in WebAssembly:
 
 ```python
     @property
@@ -413,8 +213,8 @@ with Python call syntax: `f64.div` is written `f64.div()`, and `f64.const 100` i
 importing; they only exist for SpiriSynq to read.
 
 WebAssembly works on a stack. Each instruction takes its operands off the stack and pushes its
-result. Above, `f64.const(100)` and `field.get("charge_mah")` push two numbers, `f64.mul()`
-replaces them with their product. Whatever is left on the stack at the end is the
+result. Above, `f64.const(100)` and `field.get("charge_mah")` push two
+numbers, and `f64.mul()` replaces them with their product. Whatever is left on the stack at the end is the
 return value.
 
 ### Numbers
@@ -505,39 +305,3 @@ block, or back to the start of a loop. Comments and blank lines are ignored.
 
 SpiriSynq checks the instructions when the class is defined. An unknown instruction, or a stack
 that doesn't end with exactly the return value, raises an error that names the line.
-
-## Compiled modules: `@wasm.module`
-
-`@wasm.module(file="battery.wasm", export="balance")` runs a function from a WebAssembly module you
-compiled yourself, on an empty method like the Lua and JavaScript ones. The path is relative to the
-file that defines the class.
-
-A module compiled from Rust, Zig, Go, C or any language with an Extism PDK is an ordinary Extism
-plugin. Its input is `self` and the arguments, as JSON matching the type's schema. It can also
-call SpiriSynq's host functions to read or set a single field or argument by name, without
-decoding the whole input: useful when `self` has a large `bytes` field.
-
-## How the code travels
-
-Each WASM method is an entry in the type's schema. The entry names the *loader* that runs it, the
-function to call, and the code itself:
-
-| Loader | Code | Written with |
-| --- | --- | --- |
-| `python` | Python source, for MicroPython | `@wasm.micropython`, or `@wasm.python` when mamba can't compile it |
-| `lua` | Lua source | `@wasm.lua` |
-| `javascript` | JavaScript source | `@wasm.javascript` |
-| `wat` | WebAssembly text | `@wasm.asm` (translated to WebAssembly text when the class is defined) |
-| `wasm` | A compiled WebAssembly module, base64-encoded | `@wasm.module`; `@wasm.mamba`, and `@wasm.python` when mamba compiles it (compiled when the class is defined) |
-
-The loaders are built into SpiriSynq, so every process can run every entry.
-
-Each entry is identified by a hash of its contents. Small code is included in the schema. Larger
-code is fetched from the object's owner the first time a mirror needs it.
-
-### Interpreter versions
-
-SpiriSynq bundles one version of each interpreter, and newer releases of SpiriSynq bundle newer
-ones. A method may run in a newer interpreter than the one it was written with. Code that depends
-on the version checks it itself, and raises or adapts; for MicroPython, see
-[Checking the version](#micropython-version).
