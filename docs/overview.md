@@ -47,3 +47,6 @@ You declare types the way your language does; the binding turns each type into a
 hands it to the core, which works out the object's keys from the schema and does the networking.
 Every binding uses the same core and the same schemas, so an object can be mirrored from any of
 them, whichever language declared its type.
+
+For why SpiriSynq is built this way, see [Design and background](design.md). For what it sends
+over Zenoh, see [Wire protocol](protocol.md).

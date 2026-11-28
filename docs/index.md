@@ -34,6 +34,7 @@ TypeScript binding isn't built yet at all: its tabs are its specification.
 :maxdepth: 2
 
 overview
+design
 ```
 
 ```{toctree}
@@ -66,6 +67,7 @@ python/migration
 :caption: Reference
 
 type_identity
+protocol
 cli
 ```
 

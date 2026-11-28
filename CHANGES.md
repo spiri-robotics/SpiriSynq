@@ -37,6 +37,11 @@
 
 ### Improvements
 
+- **Design and protocol docs, back from v1.** "Design and background" explains why SpiriSynq works
+  the way it does: Zenoh with no broker, one owner confirming every write, a key per field, links,
+  liveliness, schemas, YAML, WASM, security through Zenoh's access control, and what SpiriSynq
+  leaves to you. "Wire protocol" is v2's specification for implementers and debugging: keys,
+  payloads, the built-in queries, remote calls and key templates, with captured examples.
 - **One guide for every language.** The Python pages are now the guide: language-neutral prose,
   with each example in a tab per language (sphinx-design). Choosing a language switches every
   example, on every page. Writing WASM in Python (mamba, MicroPython, `@wasm.asm`) and moving

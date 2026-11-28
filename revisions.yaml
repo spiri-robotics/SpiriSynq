@@ -40,6 +40,12 @@ revisions:
       synq command line again, and QoS for one value.
     author: Spiri Robotics
     draft: true
+  - revision: "0.4"
+    date: 2026-11-18
+    summary: >-
+      Adds the design and background of SpiriSynq, and the specification of its wire protocol.
+    author: Spiri Robotics
+    draft: true
   - revision: "0.5"
     date: 2026-11-23
     summary: >-
