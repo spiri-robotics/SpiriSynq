@@ -152,7 +152,9 @@ A type built from its schema has everything the schema carries:
   exactly as they do in the declaring project.
 
 It doesn't have the declaring project's plain code: that exists only there. Anything a mirror in
-another project should run belongs in WASM (see [Writing code in WASM](wasm.md)).
+another project should run belongs in WASM (see [Writing code in WASM](wasm.md)). That includes a
+field's own encoding: a `before_send` or `after_receive` in plain code encodes values only the
+declaring project can decode.
 
 A generated type mirrors the type's objects fully. It can own one only if everything an owner
 runs is WASM (see [A portable owner](wasm.md#a-portable-owner)): it has no other code to answer

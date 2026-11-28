@@ -81,7 +81,8 @@ The generated code builds the type from the schema, with a function each languag
 :sync: python
 
 `get_schema(cls)` gives a class's schema, and `class_from_schema(schema)`, in `SpiriSynq.schema`,
-builds a class from one.
+builds a class from one. `links={type_id: cls}` gives the classes of the types its fields link
+to; a link to any other type holds a `Link`.
 
 :::{admonition} Not in 1.0.0rc1
 :class: warning

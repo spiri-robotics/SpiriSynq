@@ -3,6 +3,9 @@
 A type's schema is the only description of it that leaves Python: the core works out the
 object's keys from it, and other processes and languages build their mirrors from it. See
 `rust/ARCHITECTURE.md`, "Schema format".
+
+`get_schema(cls)` writes a class's schema; `class_from_schema(schema)` builds a class from one,
+for code generated from another project's exported schemas.
 """
 
 from __future__ import annotations
@@ -173,6 +176,8 @@ class _Builder:
                 entry["default"] = default
             if f.name in skip_rehydrate:
                 entry["x-skip-rehydrate"] = True
+            if issubclass(c, (SyncableObject, SubSyncableDataclass)):
+                entry.update(_settings(c, f.name))
             properties[key_name(c, f.name)] = entry
 
         schema: dict = {"title": c.__name__, "type": "object"}
@@ -400,6 +405,26 @@ def _docstring(obj) -> str | None:
     return inspect.cleandoc(doc) or None
 
 
+def _settings(c: type, name: str) -> dict:
+    """A field's settings that differ from the defaults, as its schema carries them.
+
+    Read from the class that lists the field, as the core's options are."""
+    from SpiriSynq import qos
+
+    out: dict = {}
+    priority = c.__dict__.get(f"{name}_qos")
+    if isinstance(priority, qos.Priority) and priority is not qos.data:
+        out["x-priority"] = priority.name
+    reliability = c.__dict__.get(f"{name}_reliability")
+    if isinstance(reliability, qos.Reliability) and reliability.reliable:
+        out["x-reliable"] = True
+    if c.__dict__.get(f"{name}_ignore_incoming"):
+        out["x-ignore-incoming"] = True
+    if c.__dict__.get(f"{name}_lazy"):
+        out["x-lazy"] = True
+    return out
+
+
 def _field_default(f: dataclasses.Field):
     if f.default is not dataclasses.MISSING:
         return _json_value(f.default)
@@ -440,3 +465,274 @@ def _json_value(value: Any):
     if dataclasses.is_dataclass(value) and not isinstance(value, type):
         return _json_value({f.name: getattr(value, f.name) for f in wire_fields(type(value))})
     return _NO_VALUE
+
+
+# --- classes from schemas -------------------------------------------------------------------
+
+
+def class_from_schema(schema: dict, links: collections.abc.Mapping[str, type] | None = None):
+    """A syncable class built from a type's schema, for a project that didn't declare the type.
+
+    It has the schema's fields, with their types, defaults and settings; its remote methods, to
+    call; and its WASM code. It serves `schema` itself, unchanged. It has none of the declaring
+    project's plain code, so it can own an object only if it has no remote methods to answer.
+
+    `links` maps the `$id`s of the types its fields link to onto their classes; a link to a
+    type it doesn't name holds a `Link`. A link to the type itself is to the class built.
+    """
+    return _Reader(schema, links or {}).build()
+
+
+class _Self:
+    """Stands for a class that isn't built yet, in annotations; replaced once it is."""
+
+
+class _Reader:
+    def __init__(self, schema: dict, links: collections.abc.Mapping[str, type]):
+        self.schema = schema
+        self.links = dict(links)
+        self.defs: dict[str, type] = {}
+        self.pending: dict[type, Any] = {}  # placeholder -> what it stands for, once built
+        self.built: list[type] = []
+        self.tagged: dict[tuple[type, str], type] = {}
+        self.root = type("_Root", (_Self,), {})
+
+    def build(self) -> type:
+        from SpiriSynq.remote_callables import RemoteMethod
+        from SpiriSynq.syncable_objects import SyncableObject
+
+        schema = self.schema
+        namespace: dict = {
+            "synq_type_id": schema["$id"],
+            "_synq_schema": schema,
+            "_synq_from_schema": True,
+        }
+        if doc := schema.get("description"):
+            namespace["__doc__"] = doc
+        fields = self.fields(schema.get("properties", {}), namespace)
+        for name, entry in schema.get("x-remote-methods", {}).items():
+            method = RemoteMethod(self.stub(name, entry["parameters"], entry.get("returns", {}),
+                                            generator=entry.get("x-generator", False)),
+                                  key=entry.get("x-key"))  # fmt: skip
+            method.name = name
+            namespace[name] = method
+        self.wasm(schema.get("x-wasm", {}), namespace)
+        name = schema.get("title", "Untyped")
+        cls = dataclasses.make_dataclass(
+            name if name.isidentifier() else "Untyped", fields, bases=(SyncableObject,),
+            namespace=namespace,
+        )  # fmt: skip
+        self.pending[self.root] = cls
+        self.built.append(cls)
+        for built in self.built:
+            for f in dataclasses.fields(built):
+                f.type = built.__annotations__[f.name] = self.resolve(f.type)
+        return cls
+
+    def fields(self, properties: dict, namespace: dict) -> list:
+        """The dataclass fields of `properties`, with their settings put in `namespace`."""
+        from SpiriSynq import qos
+
+        out, skip_rehydrate = [], set()
+        for key, entry in properties.items():
+            name = key.removeprefix("@")
+            entry = entry if isinstance(entry, dict) else {}
+            if key.startswith("@"):
+                namespace[f"{name}_on_demand"] = True
+            if entry.get("x-skip-rehydrate"):
+                skip_rehydrate.add(name)
+            if "x-priority" in entry:
+                presets = {p.name: p for p in qos.PRIORITIES}
+                namespace[f"{name}_qos"] = presets[entry["x-priority"]]
+            if entry.get("x-reliable"):
+                namespace[f"{name}_reliability"] = qos.reliable
+            for setting in ("ignore_incoming", "lazy"):
+                if entry.get(f"x-{setting.replace('_', '-')}"):
+                    namespace[f"{name}_{setting}"] = True
+            hint = self.hint(entry)
+            out.append((name, hint, self.default(entry, hint)))
+        if skip_rehydrate:
+            namespace["synq_skip_rehydrate"] = skip_rehydrate
+        return out
+
+    def default(self, entry: dict, hint):
+        if "default" not in entry:
+            return dataclasses.field(default=None)
+        value = entry["default"]
+        if isinstance(value, (list, dict)) or self.wants_bytes(entry):
+            return dataclasses.field(default_factory=lambda: self.python(value, hint))
+        return dataclasses.field(default=value)
+
+    @staticmethod
+    def wants_bytes(entry: dict) -> bool:
+        return entry.get("x-yaml-tag") == "!!binary" or entry.get("contentEncoding") == "base64"
+
+    def python(self, value, hint):
+        """A JSON default as the value `hint` asks for."""
+        from SpiriSynq.values import from_value
+
+        return from_value(_core_value(value, hint), self.resolve(hint))
+
+    # --- types ------------------------------------------------------------------------------
+
+    def hint(self, s) -> Any:
+        if s is True or not isinstance(s, dict) or not s:
+            return Any
+        if "$ref" in s:
+            return self.ref(s["$ref"])
+        if "anyOf" in s:
+            members = [self.hint(b) for b in s["anyOf"]]
+            return Union[tuple(members)] if len(members) > 1 else members[0]  # noqa: UP007
+        if "enum" in s:
+            return Literal[tuple(s["enum"])]
+        t = s.get("type")
+        if isinstance(t, list):
+            members = [type(None) if one == "null" else self.hint({**s, "type": one}) for one in t]
+            return Union[tuple(members)] if len(members) > 1 else members[0]  # noqa: UP007
+        if "x-link" in s:
+            target = s["x-link"]
+            if target == self.schema["$id"]:
+                return self.root
+            return self.links.get(target, Link)
+        tag = s.get("x-yaml-tag")
+        if tag == "!Link":
+            return Link
+        if t == "string":
+            return bytes if self.wants_bytes(s) else self.primitive(str, tag)
+        if t == "integer":
+            return self.primitive(int, tag)
+        if t == "number":
+            return self.primitive(float, tag)
+        if t == "boolean":
+            return bool
+        if t == "null":
+            return type(None)
+        if t == "array":
+            if s.get("maxItems") == 0:
+                return tuple[()]
+            if "prefixItems" in s:
+                return tuple[tuple(self.hint(i) for i in s["prefixItems"])]
+            item = self.hint(s.get("items", {}))
+            return set[item] if s.get("uniqueItems") else list[item]
+        if t == "object":
+            key = int if s.get("x-key-type") == "integer" else str
+            return dict[key, self.hint(s.get("additionalProperties", {}))]
+        return Any
+
+    def primitive(self, base: type, tag: str | None) -> type:
+        """`base`, or a subclass of it with the local tag `tag`."""
+        if not tag or not tag.startswith("!") or tag.startswith("!!"):
+            return base
+        cls = self.tagged.get((base, tag))
+        if cls is None:
+            cls = self.tagged[(base, tag)] = type(tag[1:], (base,), {"yaml_tag": tag})
+        return cls
+
+    def ref(self, ref: str) -> Any:
+        if ref == JSON_SCHEMA_DIALECT:
+            return dict
+        name = ref.removeprefix("#/$defs/")
+        if name in self.defs:
+            return self.defs[name]
+        entry = self.schema.get("$defs", {}).get(name, {})
+        if "required" in entry and "x-yaml-tag" not in entry:
+            return dict  # a TypedDict: a plain mapping on the wire
+        from SpiriSynq.syncable_objects import SubSyncableDataclass
+
+        placeholder = self.defs[name] = type(name, (_Self,), {})
+        namespace: dict = {"yaml_tag": entry.get("x-yaml-tag", f"!{name}")}
+        fields = self.fields(entry.get("properties", {}), namespace)
+        base = (SubSyncableDataclass,) if entry.get("x-sync") == "fields" else ()
+        cls = dataclasses.make_dataclass(entry.get("title", name), fields, bases=base,
+                                         namespace=namespace)  # fmt: skip
+        self.defs[name] = self.pending[placeholder] = cls
+        self.built.append(cls)
+        return cls
+
+    def resolve(self, hint) -> Any:
+        """`hint` with every placeholder replaced by the class it stands for."""
+        if isinstance(hint, type) and issubclass(hint, _Self):
+            return self.pending[hint]
+        origin, args = get_origin(hint), get_args(hint)
+        if origin is None or not args or origin is Literal:
+            return hint
+        args = tuple(self.resolve(a) for a in args)
+        if origin is Union or origin is _types.UnionType:
+            return Union[args]  # noqa: UP007
+        return origin[args]
+
+    # --- code -------------------------------------------------------------------------------
+
+    def stub(self, name: str, parameters: dict, returns: dict, *, generator: bool = False):
+        """A function with the signature `parameters` describe, whose body says it has none."""
+
+        def no_code(self, *args, **kwargs):
+            raise NotImplementedError(
+                f"{name} has no code here: its type was built from a schema, and only the "
+                f"project that declared it can run it"
+            )
+
+        def no_code_generator(self, *args, **kwargs):
+            yield no_code(self, *args, **kwargs)
+
+        func = no_code_generator if generator else no_code
+        params = [inspect.Parameter("self", inspect.Parameter.POSITIONAL_OR_KEYWORD)]
+        annotations: dict = {}
+        required = set(parameters.get("required", ()))
+        for pname, entry in parameters.get("properties", {}).items():
+            hint = self.resolve(self.hint(entry))
+            default = inspect.Parameter.empty
+            if pname not in required:
+                default = self.python(entry["default"], hint) if "default" in entry else None
+            params.append(inspect.Parameter(pname, inspect.Parameter.KEYWORD_ONLY,
+                                            default=default, annotation=hint))  # fmt: skip
+            annotations[pname] = hint
+        result = self.resolve(self.hint(returns))
+        annotations["return"] = collections.abc.Iterator[result] if generator else result
+        func.__signature__ = inspect.Signature(params)
+        func.__annotations__ = annotations
+        func.__name__ = func.__qualname__ = name
+        return func
+
+    def wasm(self, entries: dict, namespace: dict) -> None:
+        """Members for the code the core runs on this side: properties, methods, field hooks.
+
+        Mirror callbacks and call hooks need no member: the core runs them by itself."""
+        from SpiriSynq.wasm import WasmFunction
+
+        for key, e in entries.items():
+            role = e.get("role")
+            if role not in ("property", "method", "before_send", "after_receive"):
+                continue
+            func = self.stub(key, e.get("params", {}), e.get("returns", {}))
+            code = WasmFunction(func, e["loader"], e.get("source", ""), e["entry"])
+            code.name = key
+            if role == "property":
+                namespace[key] = property(code)
+            elif role == "method":
+                namespace[key] = code
+            else:
+                of = e["of"] if isinstance(e["of"], str) else e["of"][0]
+                namespace[f"{of.removeprefix('@')}_{role}"] = code
+
+
+def _core_value(value, hint):
+    """A JSON default as the core would hand it over: bytes decoded, dataclasses tagged."""
+    from SpiriSynq import _core
+    from SpiriSynq.values import tag_of
+
+    origin, args = get_origin(hint), get_args(hint)
+    if hint is bytes and isinstance(value, str):
+        return base64.b64decode(value)
+    if isinstance(hint, type) and dataclasses.is_dataclass(hint) and isinstance(value, dict):
+        hints = typing.get_type_hints(hint)
+        return _core.Tagged(tag_of(hint), {k: _core_value(v, hints.get(k, Any))
+                                           for k, v in value.items()})  # fmt: skip
+    if origin in (Union, _types.UnionType):  # only defaults that aren't null get here
+        return _core_value(value, next(a for a in args if a is not type(None)))
+    if isinstance(value, list) and args:
+        return [_core_value(v, args[0]) for v in value]
+    if isinstance(value, dict) and len(args) == 2:
+        return {(int(k) if args[0] is int else k): _core_value(v, args[1])
+                for k, v in value.items()}  # fmt: skip
+    return value

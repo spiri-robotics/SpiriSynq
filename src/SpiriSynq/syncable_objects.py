@@ -378,6 +378,12 @@ class SyncableObject:
         node = session.node
         if self.synq_authoritive:
             methods, _ = cls._synq_member_map()
+            if methods and cls.__dict__.get("_synq_from_schema"):
+                raise TypeError(
+                    f"{cls.__name__} was built from its schema, so it has no code to answer its "
+                    f"remote methods ({', '.join(sorted(methods))}): only the project that "
+                    f"declared it can own one"
+                )
             raw = [name for name, m in methods.items() if m.raw]
             object_id = session._register(
                 lambda: node.create_owner(path, schema, options, raw), self

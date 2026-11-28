@@ -55,3 +55,10 @@ revisions:
       Python delivers changes: a thread pool, or an asyncio loop.
     author: Spiri Robotics
     draft: true
+  - revision: "0.6"
+    date: 2026-11-28
+    summary: >-
+      Puts a field's settings in its type's schema, so a type built from the schema handles each
+      field as its declaration says, and documents building a class from a schema.
+    author: Spiri Robotics
+    draft: true

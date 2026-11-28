@@ -432,8 +432,9 @@ The `@` is part of the type's schema, so mirrors in every language treat the fie
 
 A field's settings say how this process handles it. They are fixed when the type is declared and
 can't be changed at run time, but a field with a [`before_send`](#custom-encoding) can send any
-one value with other QoS: see [QoS for one value](#qos-for-one-value). They are never synced,
-and, except *on demand*, aren't part of the schema.
+one value with other QoS: see [QoS for one value](#qos-for-one-value). They are never synced as
+values, but they are part of the type's schema, so a type built from the schema in another project
+handles each field as the declaring project does.
 
 | Setting | Values | Default |
 | --- | --- | --- |

@@ -293,6 +293,10 @@ SpiriSynq's own keywords:
 | `x-link` | a value | The `$id` a link's target must be, or list in its `x-bases`. |
 | `x-key-type: integer` | an `object` | Its mapping's keys are integers on the wire. |
 | `x-skip-rehydrate` | a property | Left out of the full state. |
+| `x-priority` | a property | Its QoS preset, if it isn't `data`: `real_time`, `interactive_high`, `interactive_low`, `data_high`, `data_low` or `background`. |
+| `x-reliable` | a property | It's sent reliably. |
+| `x-ignore-incoming` | a property | Its owner ignores writes to it. |
+| `x-lazy` | a property | Its owner publishes it only while someone listens. |
 | `x-python-type` | a value | The Python class of a value the schema can't otherwise describe; for display only. |
 
 A property whose name begins with `@` is an on-demand field. Code longer than 16 KiB is left out

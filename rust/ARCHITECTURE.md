@@ -92,6 +92,11 @@ x-wasm: {...}                # see "Code entries and loaders"
   `x-key-type: integer` (2026-11-13), and `propertyNames: {pattern: "^-?[0-9]+$"}` for
   validators that don't know it. Where JSON stands between, such as for WASM code, keys come
   back as integers where the schema says so.
+- **Field settings** (2026-11-28): a property says the settings that differ from the defaults:
+  `x-priority` (the name of a QoS preset), `x-reliable`, `x-ignore-incoming`, `x-lazy`. The core
+  doesn't read them: each binding hands its fields' options to the core, as before. They're in
+  the schema because the declaration is the type's only source of truth, so a type built from
+  the schema in another project must handle each field the same way.
 - **Forward compatibility:** unknown `x-wasm` roles and loaders are kept, so a schema from a
   newer peer still loads; the core just can't run that code.
 

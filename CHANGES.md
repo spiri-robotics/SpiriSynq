@@ -15,6 +15,14 @@
   trivial handlers as fast as before. A session warns, once, when a field of a loop session is
   set off its loop. A remote call still runs after the changes that reached the owner before
   it, and calls still run concurrently. `Session.wait` now takes the object it waits on.
+- **`class_from_schema`**, in `SpiriSynq.schema`: a syncable class built from a type's schema,
+  for a project that didn't declare the type. It has the schema's fields, with their types,
+  defaults and settings, its remote methods to call, and its WASM code, and serves the schema
+  unchanged; `links=` gives the classes of linked types. It can't own an object whose remote
+  methods it has no code for.
+- **Field settings travel in the schema**: `x-priority`, `x-reliable`, `x-ignore-incoming` and
+  `x-lazy` on a property, when they aren't the defaults, so a type built from the schema handles
+  each field as its declaration says. They were left out before.
 - **`synq zenoh serve`**, a zenoh peer for browsers to connect to, over a WebSocket by default
   (`ws/0.0.0.0:10000`; `--listen` for others, `--config` for zenoh's configuration). It finds
   the rest of the network as any SpiriSynq process does, and routes for its browsers.
