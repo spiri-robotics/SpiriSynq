@@ -380,6 +380,44 @@ def test_zenoh_scout_needs_something_to_look_for():
     assert code == 1 and "at least one" in err
 
 
+def test_zenoh_serve(monkeypatch):
+    with socket.socket() as s:
+        s.bind(("127.0.0.1", 0))
+        port = s.getsockname()[1]
+    quiet = json.dumps({"scouting": {"multicast": {"enabled": False}}})
+    reached = []
+
+    class Clock:
+        """`time` for the command: its wait connects a browser's client, then stops it."""
+
+        @staticmethod
+        def sleep(seconds):
+            browser = {
+                "mode": "client",
+                "scouting": {"multicast": {"enabled": False}},
+                "connect": {"endpoints": [f"ws/127.0.0.1:{port}"]},
+            }
+            client = _core.Node(json.dumps(browser))
+            try:
+                wait_for(lambda: client.peers())
+                reached.extend(client.peers())
+            finally:
+                client.close()
+            raise KeyboardInterrupt
+
+    monkeypatch.setattr(cli, "time", Clock)
+    code, out, err = invoke("zenoh", "serve", "--listen", f"ws/127.0.0.1:{port}", "-c", quiet)
+    assert code == 0 and "Ctrl-C stops" in err
+    (served,) = documents(out)
+    assert served["listen"] == [f"ws/127.0.0.1:{port}"]
+    assert reached == [served["zid"]]
+
+
+def test_zenoh_serve_refuses_a_bad_endpoint():
+    code, out, err = invoke("zenoh", "serve", "--listen", "nonsense")
+    assert code == 1 and not out and "listen:" in err
+
+
 # --- the rest -----------------------------------------------------------------------------
 
 

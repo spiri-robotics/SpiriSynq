@@ -549,6 +549,39 @@ def zenoh_scout(
     console_err.print(f"[dim]{len(found)} node(s) found[/dim]")
 
 
+@zenoh_app.command("serve")
+def zenoh_serve(
+    listen: list[str] = typer.Option(
+        None,
+        "--listen",
+        "-l",
+        help="Where to listen, as a zenoh endpoint (repeatable; default ws/0.0.0.0:10000)",
+    ),
+    config: str = typer.Option(
+        "{}", "--config", "-c", help="zenoh configuration, as JSON5; --listen replaces its own"
+    ),
+):
+    """Run a zenoh peer for browsers to connect to, until stopped (Ctrl-C).
+
+    A browser can't find peers or listen itself: it connects to this, over a WebSocket. The peer
+    finds the rest of the network as any SpiriSynq process does, and routes for the browsers.
+    """
+    endpoints = listen or ["ws/0.0.0.0:10000"]
+    try:
+        node = _core.Node(config, listen=endpoints)
+    except _core.SynqError as e:
+        fail(str(e))
+    document({"zid": node.zid, "listen": endpoints})
+    console_err.print("[dim]Serving; Ctrl-C stops[/dim]")
+    try:
+        while True:
+            time.sleep(1)
+    except KeyboardInterrupt:
+        pass
+    finally:
+        node.close()
+
+
 # --- meta ----------------------------------------------------------------------------------
 
 

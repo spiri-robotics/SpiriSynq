@@ -16,9 +16,10 @@ with `uv` (`uv.lock` is committed). Generated from the SpiriProjectTemplates cop
 - The Rust core: `nix develop .#rust -c make rust-test` runs the cargo tests and `tests/core`,
   and fails below 100% line and function coverage; `make rust-lint` is fmt and clippy. After
   changing Rust, rebuild the extension with `uvx maturin develop --uv --locked --release` (in
-  the nix shell; without `--release` the tests run at half speed) before running the Python
-  tests, and run them with `uv run --no-sync`: a plain `uv run` rebuilds it outside the nix
-  shell, where the Rust compiler is too old.
+  the nix shell; without `--release` the tests run at half speed, and `make rust-test` leaves
+  a debug build installed) before running the Python tests, and run them with
+  `uv run --no-sync`: a plain `uv run` rebuilds it outside the nix shell, where the Rust
+  compiler is too old.
 - Docs: `make docs` (Sphinx, MyST markdown; warnings are errors; build with `-E` after toctree
   changes), `make pdf` for the controlled PDF, `make lint-docs` for prose (Vale).
   `autodoc_mock_imports` stubs the optional `examples` deps (PIL, cv2, nicegui, imagecodecs), so

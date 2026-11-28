@@ -106,6 +106,27 @@ routers and peers by default (`--routers/--no-routers`, `--peers/--no-peers`,
 `--clients/--no-clients`). `--config` takes zenoh's configuration for scouting, as JSON5, to
 choose the multicast address or interface.
 
+`synq zenoh serve` runs a zenoh peer, until you stop it, for browsers to connect to: a browser
+can't find peers or listen for connections itself. The peer finds the rest of the network as any
+SpiriSynq process does, and routes for the browsers connected to it. It prints its zenoh id and
+where it listens, as one YAML document.
+
+```bash
+synq zenoh serve                                  # ws/0.0.0.0:10000
+synq zenoh serve --listen ws/0.0.0.0:8080 --listen tcp/0.0.0.0:7447
+```
+
+`--listen` takes a zenoh endpoint, and can be given more than once; without it, the peer listens
+for WebSockets on port 10000. `--config` takes zenoh's configuration, as JSON5, whose own
+`listen` the endpoints replace.
+
+:::{admonition} Not in 1.0.0rc1
+:class: warning
+
+`synq zenoh serve` isn't in 1.0.0rc1. Until then, any process can listen for browsers with
+zenoh's configuration: `Session({"listen": {"endpoints": ["ws/0.0.0.0:10000"]}})`.
+:::
+
 ## Tab completion
 
 `synq completion bash|zsh|fish` prints a completion script. It completes topics, one `/` chunk

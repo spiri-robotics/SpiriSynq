@@ -214,6 +214,23 @@ impl Node {
     }
 }
 
+/// `text` as a JSON string.
+fn json_string(text: &str) -> String {
+    let mut out = String::from("\"");
+    for c in text.chars() {
+        match c {
+            '"' | '\\' => {
+                out.push('\\');
+                out.push(c);
+            }
+            c if (c as u32) < 0x20 => out.push_str(&format!("\\u{:04x}", c as u32)),
+            c => out.push(c),
+        }
+    }
+    out.push('"');
+    out
+}
+
 impl Drop for Node {
     fn drop(&mut self) {
         drop(self.inner.close());
@@ -223,13 +240,15 @@ impl Drop for Node {
 #[pymethods]
 impl Node {
     /// Open a zenoh session, configured by `config`: zenoh's JSON5 configuration, `{}` for its
-    /// defaults. Each run of WASM code may take `wasm_timeout` seconds, not counting the time an
-    /// `after_call` waits for replies, and `wasm_memory_mib` MiB.
+    /// defaults. `listen`, if given, replaces the endpoints it listens on. Each run of WASM code
+    /// may take `wasm_timeout` seconds, not counting the time an `after_call` waits for replies,
+    /// and `wasm_memory_mib` MiB.
     #[new]
-    #[pyo3(signature = (config, *, wasm_timeout=1.0, wasm_memory_mib=64))]
+    #[pyo3(signature = (config, *, listen=None, wasm_timeout=1.0, wasm_memory_mib=64))]
     fn new(
         py: Python<'_>,
         config: &str,
+        listen: Option<Vec<String>>,
         wasm_timeout: f64,
         wasm_memory_mib: u32,
     ) -> PyResult<Self> {
@@ -239,7 +258,14 @@ impl Node {
             timeout,
             memory_pages: wasm_memory_mib.saturating_mul(16),
         };
-        let config = zenoh::Config::from_json5(config).map_err(|e| err(e.to_string()))?;
+        let mut config = zenoh::Config::from_json5(config).map_err(|e| err(e.to_string()))?;
+        if let Some(endpoints) = listen {
+            let endpoints: Vec<String> = endpoints.iter().map(|e| json_string(e)).collect();
+            let endpoints = format!("[{}]", endpoints.join(","));
+            config
+                .insert_json5("listen/endpoints", &endpoints)
+                .map_err(|e| err(format!("listen: {e}")))?;
+        }
         let node = py.detach(|| spirisynq_zenoh::Node::open(config));
         let node = node.map_err(|e| err(e.to_string()))?;
         let (made, made_out) = flume::unbounded();

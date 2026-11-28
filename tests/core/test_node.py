@@ -1,11 +1,14 @@
 """SpiriSynq._core over a real zenoh network: fields, calls, discovery, and the node itself."""
 
+import json
+import socket
+
 import pytest
 
 from SpiriSynq import _core
 
 from . import conftest
-from .conftest import config, mirror, wait_for
+from .conftest import config, mirror, wait_for, wait_until
 
 TOPIC = "robot/battery"
 
@@ -287,3 +290,24 @@ def test_on_demand_fields_are_subscribed_when_asked(network):
     assert b.unsubscribe(copy, "@frame")
     with pytest.raises(_core.SynqError, match="isn't on demand"):
         b.subscribe(copy, "voltage")
+
+
+def test_a_node_listens_where_its_told():
+    with socket.socket() as s:
+        s.bind(("127.0.0.1", 0))
+        port = s.getsockname()[1]
+    quiet = {"scouting": {"multicast": {"enabled": False}}}
+    server = _core.Node(json.dumps(quiet), listen=[f"ws/127.0.0.1:{port}"])
+    browser = {**quiet, "mode": "client", "connect": {"endpoints": [f"ws/127.0.0.1:{port}"]}}
+    client = _core.Node(json.dumps(browser))
+    try:
+        wait_until(lambda: client.peers() == [server.zid])
+    finally:
+        client.close()
+        server.close()
+    with pytest.raises(_core.SynqError, match="listen: .*form <protocol>/<address>"):
+        _core.Node(json.dumps(quiet), listen=["nonsense"])
+    # Quotes, backslashes and control characters reach zenoh as they are, and it can't resolve
+    # such a host.
+    with pytest.raises(_core.SynqError, match="lookup address"):
+        _core.Node(json.dumps(quiet), listen=['tcp/a"b\\c\nd:1'])

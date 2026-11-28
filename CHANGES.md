@@ -15,6 +15,10 @@
   trivial handlers as fast as before. A session warns, once, when a field of a loop session is
   set off its loop. A remote call still runs after the changes that reached the owner before
   it, and calls still run concurrently. `Session.wait` now takes the object it waits on.
+- **`synq zenoh serve`**, a zenoh peer for browsers to connect to, over a WebSocket by default
+  (`ws/0.0.0.0:10000`; `--listen` for others, `--config` for zenoh's configuration). It finds
+  the rest of the network as any SpiriSynq process does, and routes for its browsers.
+  `_core.Node` takes `listen=` to replace where a configuration listens.
 - **A slow handler skips to the latest value.** A field's change waiting for its object's
   handlers is dropped when a newer one for that field arrives, so handlers that can't keep up
   see the latest value, in order, instead of falling further behind. Remote calls, liveliness,
