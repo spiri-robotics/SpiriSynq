@@ -1,6 +1,7 @@
 """`class_from_schema`: a type built from its exported schema, as generated code builds it."""
 
 import dataclasses
+import inspect
 from collections.abc import AsyncIterator, Iterator
 from dataclasses import dataclass, field
 from typing import Any, Literal, get_args
@@ -10,7 +11,13 @@ import pytest
 from SpiriSynq import on_change, qos, wasm
 from SpiriSynq.link import Link
 from SpiriSynq.remote_callables import remote_method
-from SpiriSynq.schema import JSON_SCHEMA_DIALECT, _settings, class_from_schema, get_schema
+from SpiriSynq.schema import (
+    JSON_SCHEMA_DIALECT,
+    _settings,
+    class_from_schema,
+    classes_from_schemas,
+    get_schema,
+)
 from SpiriSynq.syncable_objects import SubSyncableDataclass, SyncableObject, _plan
 from SpiriSynq.values import hints_of
 
@@ -280,3 +287,32 @@ def test_schemas_written_by_hand():
     assert hints["ratio"] is float  # a core tag is no local tag
     node = hints["nested"]
     assert get_args(hints_of(node)["next"])[0] is node  # a dataclass that holds itself
+
+
+@dataclass
+class Dock(SyncableObject):
+    synq_type_id = "1a2b3c4d-0000-4000-8000-000000000075:1"
+    docked: "Truck | None" = None
+
+
+@dataclass
+class Truck(SyncableObject):
+    synq_type_id = "1a2b3c4d-0000-4000-8000-000000000076:1"
+    home: Dock | None = None
+    camera: Camera | None = None
+
+    @remote_method
+    def go_to(self, dock: Dock | None = None) -> "Truck | None":
+        return None
+
+
+def test_types_that_link_to_each_other_are_built_together():
+    camera_id = get_schema(Camera)["$id"]
+    classes = classes_from_schemas([get_schema(Dock), get_schema(Truck)], links={camera_id: Camera})
+    dock, truck = classes[get_schema(Dock)["$id"]], classes[get_schema(Truck)["$id"]]
+    assert get_args(hints_of(dock)["docked"])[0] is truck
+    assert get_args(hints_of(truck)["home"])[0] is dock
+    assert get_args(hints_of(truck)["camera"])[0] is Camera
+    signature = inspect.signature(truck.go_to.func)
+    assert get_args(signature.parameters["dock"].annotation)[0] is dock
+    assert get_args(truck.go_to.func.__annotations__["return"])[0] is truck

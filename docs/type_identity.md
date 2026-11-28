@@ -82,12 +82,14 @@ The generated code builds the type from the schema, with a function each languag
 
 `get_schema(cls)` gives a class's schema, and `class_from_schema(schema)`, in `SpiriSynq.schema`,
 builds a class from one. `links={type_id: cls}` gives the classes of the types its fields link
-to; a link to any other type holds a `Link`.
+to; a link to any other type holds a `Link`. Types that link to each other can't be built one
+before the other: `classes_from_schemas(schemas, links=...)` builds them together, and returns
+their classes by `$id`.
 
 :::{admonition} Not in 1.0.0rc1
 :class: warning
 
-`class_from_schema` isn't in 1.0.0rc1. `SpiriSynq.syncable_objects.untyped_class(schema)` builds
+`class_from_schema` and `classes_from_schemas` aren't in 1.0.0rc1. `SpiriSynq.syncable_objects.untyped_class(schema)` builds
 a class with the schema's fields alone, typed `Any`.
 :::
 ::::
@@ -97,7 +99,10 @@ a class with the schema's fields alone, typed `Any`.
 
 `synq.schemaOf(type)` gives a type's schema, and `synq.fromSchema(schema)` builds a type from
 one. TypeScript infers the type's static type from the schema when the schema is a literal,
-`as const`, as generated modules write it.
+`as const`, as generated modules write it. `links: { [typeId]: () => Type }` gives the types its
+fields link to, each through a function, so that modules can import each other when their types
+link to each other; they're called once every module has loaded. A link to any other type holds
+a `Link`.
 ::::
 :::::
 

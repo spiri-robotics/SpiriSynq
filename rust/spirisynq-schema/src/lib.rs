@@ -19,6 +19,7 @@
 #![forbid(unsafe_code)]
 
 mod error;
+pub mod generate;
 mod id;
 mod names;
 mod read;

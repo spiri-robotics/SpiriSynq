@@ -533,22 +533,61 @@ def class_from_schema(schema: dict, links: collections.abc.Mapping[str, type] | 
     `links` maps the `$id`s of the types its fields link to onto their classes; a link to a
     type it doesn't name holds a `Link`. A link to the type itself is to the class built.
     """
-    return _Reader(schema, links or {}).build()
+    return classes_from_schemas([schema], links)[schema["$id"]]
+
+
+def classes_from_schemas(
+    schemas: collections.abc.Iterable[dict], links: collections.abc.Mapping[str, type] | None = None
+) -> dict[str, type]:
+    """Classes built from several types' schemas at once, by `$id`, as `class_from_schema` builds
+    each: for types that link to each other, so none can be built before the others.
+
+    A link to one of the types is to its class; `links` names classes for the rest.
+    """
+    schemas = list(schemas)
+    roots = {s["$id"]: type("_Root", (_Self,), {}) for s in schemas}
+    shared = _Shared()
+    readers = [_Reader(s, {**(links or {}), **roots}, shared) for s in schemas]
+    classes = {r.schema["$id"]: r.build() for r in readers}
+    shared.pending.update({roots[i]: cls for i, cls in classes.items()})
+    readers[0].finish()
+    return classes
 
 
 class _Self:
     """Stands for a class that isn't built yet, in annotations; replaced once it is."""
 
 
+@dataclasses.dataclass
+class _Shared:
+    """What the readers of types built together share."""
+
+    pending: dict[type, Any] = dataclasses.field(default_factory=dict)  # placeholder -> class
+    built: list[type] = dataclasses.field(default_factory=list)
+    stubs: list = dataclasses.field(default_factory=list)  # functions whose hints may hold some
+
+
 class _Reader:
-    def __init__(self, schema: dict, links: collections.abc.Mapping[str, type]):
+    def __init__(self, schema: dict, links: collections.abc.Mapping[str, type], shared: _Shared):
         self.schema = schema
         self.links = dict(links)
         self.defs: dict[str, type] = {}
-        self.pending: dict[type, Any] = {}  # placeholder -> what it stands for, once built
-        self.built: list[type] = []
+        self.shared = shared
+        self.pending = shared.pending
         self.tagged: dict[tuple[type, str], type] = {}
-        self.root = type("_Root", (_Self,), {})
+
+    def finish(self) -> None:
+        """Puts the classes they stand for in place of placeholders, once all are built."""
+        for built in self.shared.built:
+            for f in dataclasses.fields(built):
+                f.type = built.__annotations__[f.name] = self.resolve(f.type)
+        for func in self.shared.stubs:
+            func.__annotations__ = {k: self.resolve(v) for k, v in func.__annotations__.items()}
+            signature = func.__signature__
+            func.__signature__ = signature.replace(parameters=[
+                p.replace(annotation=self.resolve(p.annotation))
+                for p in signature.parameters.values()
+            ])  # fmt: skip
 
     def build(self) -> type:
         from SpiriSynq.remote_callables import RemoteMethod
@@ -575,11 +614,7 @@ class _Reader:
             name if name.isidentifier() else "Untyped", fields, bases=(SyncableObject,),
             namespace=namespace,
         )  # fmt: skip
-        self.pending[self.root] = cls
-        self.built.append(cls)
-        for built in self.built:
-            for f in dataclasses.fields(built):
-                f.type = built.__annotations__[f.name] = self.resolve(f.type)
+        self.shared.built.append(cls)
         return cls
 
     def fields(self, properties: dict, namespace: dict) -> list:
@@ -643,10 +678,7 @@ class _Reader:
             members = [type(None) if one == "null" else self.hint({**s, "type": one}) for one in t]
             return Union[tuple(members)] if len(members) > 1 else members[0]  # noqa: UP007
         if "x-link" in s:
-            target = s["x-link"]
-            if target == self.schema["$id"]:
-                return self.root
-            return self.links.get(target, Link)
+            return self.links.get(s["x-link"], Link)
         tag = s.get("x-yaml-tag")
         if tag == "!Link":
             return Link
@@ -699,13 +731,13 @@ class _Reader:
         cls = dataclasses.make_dataclass(entry.get("title", name), fields, bases=base,
                                          namespace=namespace)  # fmt: skip
         self.defs[name] = self.pending[placeholder] = cls
-        self.built.append(cls)
+        self.shared.built.append(cls)
         return cls
 
     def resolve(self, hint) -> Any:
-        """`hint` with every placeholder replaced by the class it stands for."""
+        """`hint` with every placeholder replaced by the class it stands for, once it's built."""
         if isinstance(hint, type) and issubclass(hint, _Self):
-            return self.pending[hint]
+            return self.pending.get(hint, hint)
         origin, args = get_origin(hint), get_args(hint)
         if origin is None or not args or origin is Literal:
             return hint
@@ -745,6 +777,7 @@ class _Reader:
         func.__signature__ = inspect.Signature(params)
         func.__annotations__ = annotations
         func.__name__ = func.__qualname__ = name
+        self.shared.stubs.append(func)
         return func
 
     def wasm(self, entries: dict, namespace: dict) -> None:

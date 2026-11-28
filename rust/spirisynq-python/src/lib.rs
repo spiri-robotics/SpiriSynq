@@ -653,12 +653,43 @@ fn yaml_dump<'py>(py: Python<'py>, value: &Bound<'py, PyAny>) -> PyResult<Bound<
     Ok(PyBytes::new(py, text.as_bytes()))
 }
 
+/// The modules `synq schema generate` writes for some schema files, in `lang` (`python` or
+/// `ts`): `([(path, type_id or None, contents)], warnings)`. Each input is `(file, text,
+/// schema)`, the schema read from the text with a `wasm` loader's source as bytes. Raises
+/// `ValueError` if a schema can't be generated from.
+#[pyfunction]
+#[allow(clippy::type_complexity)]
+fn generate_schemas(
+    lang: &str,
+    inputs: Vec<(String, String, Bound<'_, PyAny>)>,
+) -> PyResult<(Vec<(String, Option<String>, String)>, Vec<String>)> {
+    use spirisynq_schema::generate::{Input, Lang, generate};
+    let fail = |e: spirisynq_schema::generate::GenerateError| PyValueError::new_err(e.0);
+    let lang: Lang = lang.parse().map_err(fail)?;
+    let schemas = inputs
+        .iter()
+        .map(|(_, _, schema)| from_py(schema))
+        .collect::<PyResult<Vec<_>>>()?;
+    let inputs: Vec<Input<'_>> = inputs
+        .iter()
+        .zip(&schemas)
+        .map(|((file, text, _), schema)| Input { file, text, schema })
+        .collect();
+    let generated = generate(lang, &inputs).map_err(fail)?;
+    let files = generated
+        .files
+        .into_iter()
+        .map(|f| (f.path, f.type_id, f.contents))
+        .collect();
+    Ok((files, generated.warnings))
+}
+
 #[pymodule]
 mod _core {
     #[pymodule_export]
     use super::{
-        FieldOptions, Node, ObjectId, RequestId, Sample, Schema, SynqError, Tagged, yaml_dump,
-        yaml_load,
+        FieldOptions, Node, ObjectId, RequestId, Sample, Schema, SynqError, Tagged,
+        generate_schemas, yaml_dump, yaml_load,
     };
     #[pymodule_export]
     use crate::notice::{

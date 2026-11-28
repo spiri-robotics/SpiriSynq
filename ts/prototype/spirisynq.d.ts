@@ -223,42 +223,46 @@ export interface StructType<Fs extends FieldMap, M> {
 // --- types from schemas -------------------------------------------------------------------
 
 type JsonSchema = { readonly [k: string]: unknown } | boolean;
+/** The types a schema's links are to, by `$id`: functions, so that modules that link to each
+ * other can import each other. They're called once every module has loaded. */
+type Links = { readonly [id: string]: () => AnyType };
 type Defs<S> = S extends { readonly $defs: infer D } ? D : {};
 /** The value a JSON Schema describes, as SpiriSynq writes them. */
-type FromJson<S, D> =
+type FromJson<S, D, L> =
   S extends { readonly $ref: `#/$defs/${infer N}` }
-    ? N extends keyof D ? FromJsonObject<D[N], D> : unknown
-  : S extends { readonly anyOf: readonly (infer B)[] } ? FromJson<B, D>
+    ? N extends keyof D ? FromJsonObject<D[N], D, L> : unknown
+  : S extends { readonly anyOf: readonly (infer B)[] } ? FromJson<B, D, L>
   : S extends { readonly enum: readonly (infer E)[] } ? E
   : S extends { readonly "x-yaml-tag": "!!binary" } ? Uint8Array
-  : S extends { readonly "x-link": string } ? Link
-  : S extends { readonly type: readonly (infer T)[] } ? FromJson<Omit<S, "type"> & { readonly type: T }, D>
+  : S extends { readonly "x-link": infer Id }
+    ? Id extends keyof L ? L[Id] extends () => (infer T extends AnyType) ? LinkValue<T> : Link : Link
+  : S extends { readonly type: readonly (infer T)[] } ? FromJson<Omit<S, "type"> & { readonly type: T }, D, L>
   : S extends { readonly type: "null" } ? null
   : S extends { readonly type: "string" } ? string
   : S extends { readonly type: "integer" | "number" } ? number
   : S extends { readonly type: "boolean" } ? boolean
-  : S extends { readonly type: "array"; readonly items: infer I } ? FromJson<I, D>[]
+  : S extends { readonly type: "array"; readonly items: infer I } ? FromJson<I, D, L>[]
   : S extends { readonly type: "object"; readonly additionalProperties: infer V }
-    ? Record<string, FromJson<V, D>>
+    ? Record<string, FromJson<V, D, L>>
   : unknown;
-type FromJsonObject<S, D> = S extends { readonly properties: infer P }
-  ? { -readonly [K in keyof P]: FromJson<P[K], D> } : unknown;
+type FromJsonObject<S, D, L> = S extends { readonly properties: infer P }
+  ? { -readonly [K in keyof P]: FromJson<P[K], D, L> } : unknown;
 
-type SchemaFields<S> = S extends { readonly properties: infer P }
-  ? { [K in keyof P as K extends `@${infer N}` ? N : K]: Field<FromJson<P[K], Defs<S>>, true> }
+type SchemaFields<S, L> = S extends { readonly properties: infer P }
+  ? { [K in keyof P as K extends `@${infer N}` ? N : K]: Field<FromJson<P[K], Defs<S>, L>, true> }
   : {};
-type SchemaCalls<S> = S extends { readonly "x-remote-methods": infer R }
+type SchemaCalls<S, L> = S extends { readonly "x-remote-methods": infer R }
   ? {
       [K in keyof R]: R[K] extends { readonly parameters: infer P; readonly returns: infer Ret }
-        ? (args: Simplify<SchemaArgs<P, Defs<S>>>) =>
+        ? (args: Simplify<SchemaArgs<P, Defs<S>, L>>) =>
             R[K] extends { readonly "x-generator": true }
-              ? AsyncIterable<FromJson<Ret, Defs<S>>> : Promise<FromJson<Ret, Defs<S>>>
+              ? AsyncIterable<FromJson<Ret, Defs<S>, L>> : Promise<FromJson<Ret, Defs<S>, L>>
         : never;
     }
   : {};
-type SchemaArgs<P, D> = P extends { readonly properties: infer Props; readonly required: readonly (infer Req)[] }
-  ? { -readonly [K in keyof Props as K extends Req ? K : never]: FromJson<Props[K], D> }
-    & { -readonly [K in keyof Props as K extends Req ? never : K]?: FromJson<Props[K], D> }
+type SchemaArgs<P, D, L> = P extends { readonly properties: infer Props; readonly required: readonly (infer Req)[] }
+  ? { -readonly [K in keyof Props as K extends Req ? K : never]: FromJson<Props[K], D, L> }
+    & { -readonly [K in keyof Props as K extends Req ? never : K]?: FromJson<Props[K], D, L> }
   : {};
 
 // --- the module ---------------------------------------------------------------------------
@@ -273,7 +277,9 @@ export declare namespace synq {
     mirrorUntyped(topic: string): Promise<{ [field: string]: unknown; synq: SynqApi<FieldMap> }>;
   };
   function schemaOf(type: AnyType): JsonSchema;
-  function fromSchema<const S extends JsonSchema>(schema: S):
-    TypeBuilder<SchemaFields<S>, {}, SchemaCalls<S>>;
+  function fromSchema<const S extends JsonSchema, const L extends Links = {}>(
+    schema: S,
+    options?: { links?: L },
+  ): TypeBuilder<SchemaFields<S, L>, {}, SchemaCalls<S, L>>;
   type Instance<Ty extends AnyType> = Ty[typeof INSTANCE];
 }

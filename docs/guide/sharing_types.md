@@ -102,7 +102,9 @@ has nothing to keep in step by hand. Regenerate it when the schema changes.
 
 A link to another type is typed by that type's generated module, so give `schema generate` the
 schema of every type the schemas link to. A link to a type it has no schema for holds an object
-whose fields it doesn't know, and the generator warns about it.
+whose fields it doesn't know, and the generator warns about it. With `--check`, it writes
+nothing, and fails if any module differs from what it would write: a build can check that the
+generated code is current.
 
 ::::{tab-set}
 :sync-group: lang
@@ -115,7 +117,9 @@ synq schema generate --lang python schemas/*.schema.json --out src/dashboard/gen
 ```
 
 Each module embeds the schema and builds the class with `class_from_schema`, and a stub beside it
-(`battery.pyi`) gives type checkers the class's fields and methods:
+(`battery.pyi`) gives type checkers the class's fields and methods. Types that link to each
+other, directly or through others, are built together, in a module their own modules import
+them from (`_linked_dock_truck.py`):
 
 ```python
 from dashboard.generated.battery import Battery
@@ -132,7 +136,8 @@ npx spirisynq schema generate --lang ts schemas/*.schema.json --out src/generate
 ```
 
 Each module exports the schema as a literal, `as const`, and the type built from it with
-`synq.fromSchema`, so TypeScript infers its fields and methods from the schema:
+`synq.fromSchema`, so TypeScript infers its fields and methods from the schema, and a link's
+type from the module of the type it links to:
 
 ```ts
 import { Battery } from "./generated/Battery";

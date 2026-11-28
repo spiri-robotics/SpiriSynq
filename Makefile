@@ -87,6 +87,9 @@ interpreters:
 
 # The TypeScript API's typing prototype (ts/prototype): the guide's examples against declared
 # types, with `@ts-expect-error` lines that must not compile. TypeScript comes from nixpkgs.
+# Also generates TypeScript modules from fleet.py's schemas, which generated.ts uses.
 ts-prototype:
-	cd ts/prototype && nix shell nixpkgs#typescript -c tsc --noEmit --strict --target es2022 \
-		--module esnext --moduleResolution bundler --lib es2022,dom,esnext.disposable examples.ts
+	cd ts/prototype && rm -rf schemas generated \
+		&& uv run --no-sync synq schema export fleet --out schemas >/dev/null \
+		&& uv run --no-sync synq schema generate --lang ts schemas/*.schema.json --out generated >/dev/null \
+		&& nix shell nixpkgs#typescript -c tsc -p .

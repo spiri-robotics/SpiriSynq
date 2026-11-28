@@ -26,6 +26,15 @@
   listing each file that differs or is missing, to keep exported schemas current in CI. A file
   already current is left alone. `SpiriSynq.schema` gains `declared_types`, `schema_text` and
   `read_schema_text`.
+- **`synq schema generate --lang python|ts`** writes a module per schema file, which embeds the
+  schema and builds the type from it, with a `.pyi` stub beside each Python module that gives
+  type checkers its fields and methods. A link is typed by the generated type it links to; links
+  to types without a schema among those given are warned about. `--check` works as for
+  `schema export`. The generator is the Rust core's (`spirisynq_schema::generate`), so every
+  language's command line writes the same modules.
+- **`classes_from_schemas`**, in `SpiriSynq.schema`: classes built together from types that
+  link to each other, so none has to be built before the others. In TypeScript,
+  `synq.fromSchema` takes `links`, each through a function, so modules can import each other.
 - **Field settings travel in the schema**: `x-priority`, `x-reliable`, `x-ignore-incoming` and
   `x-lazy` on a property, when they aren't the defaults, so a type built from the schema handles
   each field as its declaration says. They were left out before.

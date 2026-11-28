@@ -131,3 +131,127 @@ def test_export_imports_from_the_working_directory(tmp_path, monkeypatch):
     monkeypatch.chdir(tmp_path)
     code, stdout, _ = invoke("schema", "export", name, "--out", "schemas")
     assert code == 0 and [d["file"] for d in documents(stdout)] == ["schemas/Rover.schema.json"]
+
+
+LINKED = """
+    from dataclasses import dataclass
+
+    from SpiriSynq.remote_callables import remote_method
+    from SpiriSynq.syncable_objects import SyncableObject
+
+
+    @dataclass
+    class Camera(SyncableObject):
+        synq_type_id = "{uuid}:1"
+        exposure: float = 0.01
+
+
+    @dataclass
+    class Rover(SyncableObject):
+        synq_type_id = "{uuid}:2"
+        speed: float = 1.5
+        camera: Camera | None = None
+        buddy: "Rover | None" = None
+
+        @remote_method
+        def set_limit(self, percent: int, hard: bool = False) -> int:
+            return percent
+
+
+    @dataclass
+    class Dock(SyncableObject):
+        synq_type_id = "{uuid}:3"
+        docked: "Truck | None" = None
+
+
+    @dataclass
+    class Truck(SyncableObject):
+        synq_type_id = "{uuid}:4"
+        home: Dock | None = None
+        camera: Camera | None = None
+"""
+
+
+def test_generated_python_builds_the_declared_types(package, tmp_path):
+    import ast
+    import importlib
+    from typing import get_args
+
+    from SpiriSynq.values import hints_of
+
+    name = package({"types.py": LINKED})
+    assert invoke("schema", "export", name, "--out", "schemas")[0] == 0
+    schemas = sorted(str(p) for p in (tmp_path / "schemas").glob("*.json"))
+    generated = f"gen_{uuid.uuid4().hex[:8]}"
+    code, stdout, err = invoke(
+        "schema", "generate", "--lang", "python", *schemas, "--out", generated
+    )
+    assert code == 0 and "warning" not in err, err
+    files = sorted(d["file"].rsplit("/", 1)[1] for d in documents(stdout))
+    assert files == [
+        "_linked_dock_truck.py", "camera.py", "camera.pyi", "dock.py", "dock.pyi",
+        "rover.py", "rover.pyi", "truck.py", "truck.pyi",
+    ]  # fmt: skip
+    assert "9 written, 0 already current" in err
+    for stub in (tmp_path / generated).glob("*.pyi"):
+        ast.parse(stub.read_text(), str(stub))
+    declared = importlib.import_module(f"{name}.types")
+    modules = {
+        n: importlib.import_module(f"{generated}.{n.lower()}")
+        for n in ("Camera", "Rover", "Dock", "Truck")
+    }
+    built = {n: getattr(m, n) for n, m in modules.items()}
+    for n, cls in built.items():
+        assert get_schema(cls) == get_schema(getattr(declared, n)), n
+    assert get_args(hints_of(built["Rover"])["camera"])[0] is built["Camera"]
+    assert get_args(hints_of(built["Rover"])["buddy"])[0] is built["Rover"]
+    assert get_args(hints_of(built["Truck"])["home"])[0] is built["Dock"]
+    assert get_args(hints_of(built["Dock"])["docked"])[0] is built["Truck"]
+    assert get_args(hints_of(built["Truck"])["camera"])[0] is built["Camera"]
+    stub = (tmp_path / generated / "rover.pyi").read_text()
+    assert "    camera: Camera | None = ...\n" in stub and "from .camera import Camera\n" in stub
+    assert "    def set_limit(self, *, percent: int, hard: bool = ...) -> int: ...\n" in stub
+
+    code, stdout, err = invoke(
+        "schema", "generate", "-l", "python", *schemas, "-o", generated, "--check"
+    )
+    assert code == 0 and not stdout and "All 9 generated files are current" in err
+    (tmp_path / generated / "rover.pyi").write_text("")
+    code, stdout, err = invoke(
+        "schema", "generate", "-l", "python", *schemas, "-o", generated, "--check"
+    )
+    assert code == 1 and "1 of 9 generated files differ from the schemas" in err
+    assert [d["state"] for d in documents(stdout)] == ["differs"]
+
+    code, stdout, err = invoke("schema", "generate", "--lang", "ts", *schemas, "--out", "ts")
+    assert code == 0 and sorted(p.name for p in (tmp_path / "ts").iterdir()) == [
+        "Camera.ts", "Dock.ts", "Rover.ts", "Truck.ts",
+    ]  # fmt: skip
+    assert " as const;\n" in (tmp_path / "ts" / "Rover.ts").read_text()
+
+
+def test_generate_warns_of_links_to_types_it_has_no_schema_for(package, tmp_path):
+    name = package({"types.py": LINKED})
+    invoke("schema", "export", name, "--out", "schemas")
+    code, stdout, err = invoke(
+        "schema", "generate", "--lang", "python", "schemas/Rover.schema.json", "--out", "gen"
+    )
+    assert code == 0 and len(documents(stdout)) == 2
+    assert "warning:" in err and "Rover at /properties/camera links to" in err
+    assert "none of the schemas given" in err
+
+
+def test_generate_refuses_what_it_cant_read(tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    code, stdout, err = invoke(
+        "schema", "generate", "--lang", "python", "nowhere.json", "--out", "gen"
+    )
+    assert code == 1 and not stdout and "can't read nowhere.json" in err
+    (tmp_path / "bad.json").write_text("{not json")
+    code, _, err = invoke("schema", "generate", "--lang", "python", "bad.json", "--out", "gen")
+    assert code == 1 and "can't read bad.json" in err
+    (tmp_path / "wrong.json").write_text('{"$schema": "nope"}')
+    code, _, err = invoke("schema", "generate", "--lang", "python", "wrong.json", "--out", "gen")
+    assert code == 1 and "wrong.json: /$schema: `$schema` must be" in err
+    code, _, _ = invoke("schema", "generate", "--lang", "cobol", "wrong.json", "--out", "gen")
+    assert code == 2  # a usage error

@@ -529,6 +529,18 @@ The bindings:
   code, so it can own an object only when the owner's code is all WASM. Schemas fetched from an
   owner at run time (`from_topic_untyped`, `mirrorUntyped`) are for tools, not for building
   against.
+- Generated code (2026-11-28, `spirisynq_schema::generate`): each schema is loaded as the core
+  loads it, so the generator rejects what the core would, and its text is embedded as it is, so
+  the type serves exactly the exported schema. The `title` names the type and its module
+  (`battery.py`, `Battery.ts`), so it must be an identifier, and no two schemas may share one.
+  Types that link to each other, directly or through others (the link graph's strongly connected
+  components), can't be built one before the other. Python builds each such group together, with
+  `classes_from_schemas`, in one module (`_linked_dock_truck.py`) the types' own modules import
+  from. TypeScript passes links as functions (`links: { [id]: () => Type }`), so modules can
+  import each other; TypeScript still infers each link's type through the cycle, since a
+  function's return type is only needed once the link is read (checked in
+  `ts/prototype/generated.ts`). A link to a type with no schema among those given is warned
+  about and holds a plain `Link`.
 - Tier-2 users only mirror types defined in a tier-1 language, for now. Defining their own types
   comes later.
 - YAML is parsed and emitted in the Rust core, never by the binding, so every language reads the

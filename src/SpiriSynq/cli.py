@@ -623,8 +623,15 @@ def schema_export(
     if not files:
         console_err.print(f"[dim]No syncable types are declared in {', '.join(modules)}[/dim]")
         return
+    written = [(name, type_id(cls), text) for name, (cls, text) in sorted(files.items())]
+    _write_files(out, written, check, "schema files", "the code")
+
+
+def _write_files(out: Path, files: list, check: bool, what: str, source: str) -> None:
+    """Writes `(name, type id, text)` files that differ from what's in `out`, printing each, or
+    under `--check` writes nothing and fails if any differs."""
     changed = 0
-    for name, (cls, text) in sorted(files.items()):
+    for name, type_id, text in files:
         path = out / name
         current = path.read_text() if path.is_file() else None
         if current == text:
@@ -632,17 +639,57 @@ def schema_export(
         changed += 1
         if check:
             state = "missing" if current is None else "differs"
-            document({"type": type_id(cls), "file": str(path), "state": state})
+            document({"type": type_id, "file": str(path), "state": state})
             continue
         out.mkdir(parents=True, exist_ok=True)
         path.write_text(text)
-        document({"type": type_id(cls), "file": str(path)})
+        document({"type": type_id, "file": str(path)})
+    total = len(files)
     if check and changed:
-        fail(f"{changed} of {len(files)} schema files differ from the code: run it without --check")
+        fail(f"{changed} of {total} {what} differ from {source}: run it without --check")
     if check:
-        console_err.print(f"[dim]All {len(files)} schema files are current[/dim]")
+        console_err.print(f"[dim]All {total} {what} are current[/dim]")
     else:
-        console_err.print(f"[dim]{changed} written, {len(files) - changed} already current[/dim]")
+        console_err.print(f"[dim]{changed} written, {total - changed} already current[/dim]")
+
+
+class Lang(StrEnum):
+    python = "python"
+    ts = "ts"
+
+
+@schema_app.command("generate")
+def schema_generate(
+    schemas: list[Path] = typer.Argument(..., help="Schema files, as `schema export` writes"),
+    lang: Lang = typer.Option(..., "--lang", "-l", help="The language to write"),
+    out: Path = typer.Option(..., "--out", "-o", help="Directory for the modules"),
+    check: bool = typer.Option(
+        False, "--check", help="Write nothing; exit 1 if any module differs from the schemas"
+    ),
+):
+    """Write a module per schema in LANG, which holds the schema and builds the type from it.
+
+    A Python module gets a `.pyi` stub beside it, for type checkers. Give it the schema of every
+    type the schemas link to: a link to a type it has no schema for holds an object whose fields
+    it doesn't know.
+    """
+    from SpiriSynq import _core
+    from SpiriSynq.schema import read_schema_text
+
+    inputs = []
+    for path in schemas:
+        try:
+            text = path.read_text()
+            inputs.append((str(path), text, read_schema_text(text)))
+        except (OSError, ValueError) as e:
+            fail(f"can't read {path}: {e}")
+    try:
+        files, warnings = _core.generate_schemas(lang.value, inputs)
+    except ValueError as e:
+        fail(str(e))
+    for warning in warnings:
+        console_err.print(f"[yellow]warning:[/yellow] {warning}")
+    _write_files(out, files, check, "generated files", "the schemas")
 
 
 # --- meta ----------------------------------------------------------------------------------

@@ -62,3 +62,10 @@ revisions:
       field as its declaration says, and documents building a class from a schema.
     author: Spiri Robotics
     draft: true
+  - revision: "0.7"
+    date: 2026-11-28
+    summary: >-
+      Documents generating code from schema files, `--check` for it, building types that link to
+      each other together, and the links `synq.fromSchema` takes.
+    author: Spiri Robotics
+    draft: true

@@ -151,7 +151,8 @@ synq schema export battery_firmware --out schemas/ --check    # in CI
 `synq schema generate --lang python|ts SCHEMA... --out DIR` writes a module per schema in that
 language, which holds the schema and builds the type from it, with a `.pyi` stub beside each
 Python module for type checkers. Links to types with no schema among those given hold objects
-whose fields it doesn't know, and it warns about each. The generator is the Rust core's, so
+whose fields it doesn't know, and it warns about each. It prints a document per file written, as
+`schema export` does, and takes `--check` likewise. The generator is the Rust core's, so
 `npx spirisynq schema generate`, in the TypeScript package, writes the same modules.
 
 :::{admonition} Not in 1.0.0rc1
