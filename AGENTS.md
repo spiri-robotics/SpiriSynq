@@ -65,7 +65,7 @@ with `uv` (`uv.lock` is committed). Generated from the SpiriProjectTemplates cop
   `rust/spirisynq-core/src/wire.rs` and the "Wire protocol" section of `rust/ARCHITECTURE.md`.
   Payloads are YAML (`application/yaml`) in the core's own subset; schemas are JSON Schema
   2020-12 with SpiriSynq's `x-` keys (`SCHEMA_VERSION` in `src/SpiriSynq/schema.py`).
-  `docs-v1/` is v1's documentation, kept for reference.
+  `docs-0.x/` holds the 0.x releases' documentation, kept for reference.
 - Values convert by annotation (`src/SpiriSynq/values.py`): dataclasses travel tagged, syncable
   objects and `Link`s as `!Link`, primitive subclasses with a `yaml_tag` tagged. A class outside
   a PyPI package needs `synq_type_id = "<uuid>:<version>"`.

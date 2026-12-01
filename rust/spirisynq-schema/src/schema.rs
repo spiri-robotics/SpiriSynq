@@ -13,7 +13,7 @@ use crate::{Chunk, Error, ErrorKind, KeyError, KeyTemplate, METHOD_MARK, TypeId,
 pub const DIALECT: &str = "https://json-schema.org/draft/2020-12/schema";
 
 /// The value of `x-spirisynq-schema`: the version of SpiriSynq's schema format.
-/// v1 wrote 2; v2 starts at 3.
+/// 0.x wrote 2; 1.0 starts at 3.
 pub const FORMAT_VERSION: i64 = 3;
 
 const DEFS: &str = "#/$defs/";

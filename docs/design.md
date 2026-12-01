@@ -110,7 +110,7 @@ it arrived, copies that saw the writes in different orders would end up with dif
 and stay that way. With the owner confirming, every mirror ends up with the owner's value. The
 mirror that wrote shows its own value at once, until the owner's arrives.
 
-SpiriSynq v1 applied writes in arrival order everywhere. v2 made the owner the referee for this
+SpiriSynq 0.x applied writes in arrival order everywhere. 1.0 made the owner the referee for this
 reason.
 
 ### No consensus, no failover
@@ -152,7 +152,7 @@ anyone's wildcards, so they cost nothing until someone asks for them.
 A field can hold another syncable object. On the wire that field is a link, `!Link <topic>`, and
 the child is published once, at its own topic.
 
-In v1, a child was published twice: on its own key and again inside its parent. The parent's
+In 0.x, a child was published twice: on its own key and again inside its parent. The parent's
 full state carried the child's state too. That duplication made each change cost more, and made
 it unclear which copy was the truth. With links, each object has one place on the network,
 objects can refer to each other without limit (including in lists and dicts), and a child can outlive
@@ -160,11 +160,11 @@ its parent.
 
 ## Liveliness instead of tombstones
 
-v1 told mirrors that an object was gone by sending a delete when the owner shut down cleanly. A
+SpiriSynq 0.x told mirrors that an object was gone by sending a delete when the owner shut down cleanly. A
 process that crashed, lost power or dropped off the network sent nothing, so its mirrors never
 found out.
 
-v2's owners each hold a Zenoh liveliness token instead. Zenoh withdraws the token when its
+SpiriSynq 1.0's owners each hold a Zenoh liveliness token instead. Zenoh withdraws the token when its
 session ends, however it ends: at once when the process dies and its connection closes, and
 after the lease expires (about 9 s with Zenoh's defaults) when the process freezes or the link
 goes silent.
@@ -269,5 +269,5 @@ Zenoh natively, in tests with an in-memory network, and in a browser over a WebS
 - **Consensus or failover.** See [above](#no-consensus-no-failover).
 - **Transactions across fields or objects.** See [One key per field](#one-key-per-field).
 - **Type evolution.** See [No rules for changing a type](#no-rules-for-changing-a-type).
-- **Talking to v1.** v1 and v2 peers can't understand each other (see
-  [Moving from v1](python/migration.md)).
+- **Talking to 0.x.** 0.x and 1.0 peers can't understand each other (see
+  [Moving from 0.x](python/migration.md)).

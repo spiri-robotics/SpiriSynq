@@ -51,4 +51,4 @@ Some things belong to one language:
 
 - [WASM in Python](python/wasm.md): writing WASM code in Python, compiled with mamba or run in
   MicroPython, or as WebAssembly instructions in Python syntax.
-- [Moving from v1](python/migration.md): v1 was Python only.
+- [Moving from 0.x](python/migration.md): 0.x was Python only.

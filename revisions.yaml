@@ -70,3 +70,11 @@ revisions:
       each other together, and the links `synq.fromSchema` takes.
     author: Spiri Robotics
     draft: true
+  - revision: "0.9"
+    date: 2026-12-01
+    summary: >-
+      Names this release SpiriSynq 1.0 and the Python-only releases before it 0.x, in the docs,
+      the changelog and the code comments, and the unbuilt old docs directory becomes
+      `docs-0.x/`. No behaviour changes.
+    author: Spiri Robotics
+    draft: true

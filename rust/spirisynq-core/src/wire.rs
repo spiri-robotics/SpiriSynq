@@ -1,4 +1,4 @@
-//! The v2 wire protocol: keys, encodings, and the payloads the core writes and reads itself.
+//! The 1.0 wire protocol: keys, encodings, and the payloads the core writes and reads itself.
 
 use spirisynq_schema::TypeId;
 use spirisynq_yaml::Value;

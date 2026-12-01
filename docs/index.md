@@ -20,11 +20,11 @@ orphan: false
 
 Keeps Python dataclass instances in sync across processes, machines and languages over Zenoh
 
-:::{admonition} These docs describe SpiriSynq v2
+:::{admonition} These docs describe SpiriSynq 1.0
 :class: note
 
-SpiriSynq v2 moves the protocol into a Rust core, with each language as a binding on top. The
-guide describes v2 as a user of each language sees it: choose a language in any example's tabs,
+SpiriSynq 1.0 moves the protocol into a Rust core, with each language as a binding on top. The
+guide describes 1.0 as a user of each language sees it: choose a language in any example's tabs,
 and every page follows. These pages were written ahead of the code, as the specification it had
 to meet: the parts that aren't in 1.0.0rc1 yet, and the few that aren't designed yet, say so. The
 TypeScript binding isn't built yet at all: its tabs are its specification.

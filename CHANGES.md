@@ -84,15 +84,15 @@
   changed with what it found: a WASM remote method's code is `.remote`'s third argument; a link
   field may hold a `Link`, so code checks before reading the target; and bytes for DOM APIs are
   `BlobPart`s.
-- **Design and protocol docs, back from v1.** "Design and background" explains why SpiriSynq works
+- **Design and protocol docs, back from 0.x.** "Design and background" explains why SpiriSynq works
   the way it does: Zenoh with no broker, one owner confirming every write, a key per field, links,
   liveliness, schemas, YAML, WASM, security through Zenoh's access control, and what SpiriSynq
-  leaves to you. "Wire protocol" is v2's specification for implementers and debugging: keys,
+  leaves to you. "Wire protocol" is 1.0's specification for implementers and debugging: keys,
   payloads, the built-in queries, remote calls and key templates, with captured examples.
 - **One guide for every language.** The Python pages are now the guide: language-neutral prose,
   with each example in a tab per language (sphinx-design). Choosing a language switches every
   example, on every page. Writing WASM in Python (mamba, MicroPython, `@wasm.asm`) and moving
-  from v1 stay Python-only pages.
+  from 0.x stay Python-only pages.
 - **TypeScript, specified.** Every guide page has a TypeScript tab: the API of the browser binding,
   ahead of its code. Types are declared with a schema builder (`synq.type(...).fields(...)`,
   `.remote(...)`, `.onMirror(...)`…), which TypeScript infers static types from, and WASM code is
@@ -112,7 +112,14 @@
   The extension module's coverage is measured by `tests/core`, which never imports the command line,
   so `synq schema generate`'s entry point went unmeasured and `make rust-test` failed its 100% gate.
 
-## v1.0.0rc1
+### Internal
+- **The release is 1.0, and what came before is 0.x.** The docs, the changelog and some code
+  comments said "version 2" for this remake and "version 1" for the Python-only releases, v0.1.0
+  to v0.6.0. They say 1.0 and 0.x now, and the old docs directory is `docs-0.x/`. The tag of the
+  1.0.0rc1 release keeps its own name; only the prose changes.
+
+
+## 1.0.0rc1
 
 ### Features
 
@@ -120,7 +127,7 @@
   `bandwidth`, `put`, `rpc`, `call`, `schema` and `rehydrate`, `zenoh info` and `scout`, and
   `meta type_schema`, documented again on a page of their own. `--type` takes a class name or a
   type `$id`; `topic rehydrate` prints the state as one document of fields by path; `topic call`
-  sends its arguments as the v2 call payload and exits 1 on an error, 2 on no answer.
+  sends its arguments as the 1.0 call payload and exits 1 on an error, 2 on no answer.
   `_core.Node` gains what they need beyond the engine (`put`, `watch`, `get`, `routers`), and
   `_core.scout`. The CLI opens its session on first use, so printing a completion script opens
   none.
@@ -132,11 +139,11 @@
   is in the schema, so every binding treats it alike.
 
 - **The Python API, rebuilt on the core.** `SyncableObject`, `SubSyncableDataclass`,
-  `@remote_method` and `Session` keep their v1 shape, and now run on `SpiriSynq._core`:
+  `@remote_method` and `Session` keep their 0.x shape, and now run on `SpiriSynq._core`:
   - Fields are converted to the core's values guided by their annotations (`SpiriSynq.values`):
     dataclasses travel as tagged mappings, syncable objects and `Link`s as `!Link`, and a class
     can say how it travels with `synq_to_value` / `synq_from_value`.
-  - Schemas are the v2 format (`$id`, `x-bases`, `x-remote-methods`, `x-link`, `x-sync`,
+  - Schemas are the 1.0 format (`$id`, `x-bases`, `x-remote-methods`, `x-link`, `x-sync`,
     `x-wasm`). A class outside a PyPI package needs `synq_type_id = "<uuid>:<version>"`.
   - Field settings (`<field>_qos`, `_reliability`, `_ignore_incoming`, `_lazy`) take presets
     from `SpiriSynq.qos`; `<field>_before_send` / `<field>_after_receive` give a field its own
@@ -151,7 +158,7 @@
     `@wasm.module`, for properties, methods, mirror callbacks, field hooks and caller hooks.
     Not yet: `@wasm.mamba`, `@wasm.asm`, WASM code on the owner, and `.pipe()` call chaining.
 
-- **`spirisynq-yaml`, the first Rust crate of the v2 core**: the strict YAML 1.2 subset the wire
+- **`spirisynq-yaml`, the first Rust crate of the 1.0 core**: the strict YAML 1.2 subset the wire
   uses, with one parser and one canonical writer for every language. Scalars are typed by YAML
   1.2's JSON schema plus `.inf`/`-.inf`/`.nan`, so `on`, `yes` and `0755` are strings. Anchors,
   aliases, `---`, multiple documents, collection keys, duplicate keys, empty values and every
@@ -175,7 +182,7 @@
   stand for the topic part only: `**/set_limit` calls every object's `set_limit`, each owner
   answering on its own key, while `**` alone reaches nothing. It does no I/O, so it runs the same over zenoh, in the browser
   and in tests; payloads pass through it uncopied, ready for zenoh's shared-memory transport.
-  The v2 wire protocol is in `rust/ARCHITECTURE.md`.
+  The 1.0 wire protocol is in `rust/ARCHITECTURE.md`.
 
 - **`spirisynq-zenoh`, the engine over zenoh**: a `Node` owns a zenoh session and an engine,
   with one driver thread between them. Puts carry `SourceInfo` for echo suppression and owner
@@ -188,7 +195,7 @@
   with a `Node` per zenoh session, the engine's methods, and its notices as Python classes.
   Field values convert straight to Python values, with no YAML on the Python side. The
   package is now built with maturin instead of hatchling. Building it from source needs a
-  Rust toolchain. The Python API isn't rebuilt on it yet. v2 replaces v1 in place.
+  Rust toolchain. The Python API isn't rebuilt on it yet. 1.0 replaces 0.x in place.
 
 - **WASM properties and methods** (`spirisynq-extism`): a type's `x-wasm` code runs on Extism,
   sandboxed and limited to 1 s and 64 MiB per call, with WebAssembly text (`wat`) or compiled
@@ -266,9 +273,9 @@
 
 ### Improvements
 
-- **A page on moving from v1** (`docs/python/migration.md`): type identity, values without a
+- **A page on moving from 0.x** (`docs/python/migration.md`): type identity, values without a
   registry, codecs as field hooks, field settings, signals, links, remote-method hooks, sessions
-  and the command line, each with its v1 form beside its v2 one.
+  and the command line, each with its 0.x form beside its 1.0 one.
 
 - **The docs say what isn't in 1.0.0rc1**: `@wasm.mamba`, `@wasm.asm`, WASM code on the owner
   and `.pipe()`, with what to use meanwhile (`@wasm.wat` for WebAssembly text). Raw methods'
@@ -276,7 +283,7 @@
 
 - **`Position`, on the core**: an owner follows its parent through a mirror of it, as a
   `Position` (so a parent of a subclass type works), and loses its pose while the parent's owner
-  is gone. `Pose.from_plain` is gone with v1's untyped state fetch. The unused example
+  is gone. `Pose.from_plain` is gone with 0.x's untyped state fetch. The unused example
   `robot.py` and `examples/timeserver.py` are removed. Every test runs again, the stress test
   included.
 
@@ -300,7 +307,7 @@
 
 ### Internal
 
-- **The v1 dependencies are gone**: `eclipse-zenoh`, `deepdiff` and `pyyaml` (now only a dev
+- **The 0.x dependencies are gone**: `eclipse-zenoh`, `deepdiff` and `pyyaml` (now only a dev
   dependency, for the tests).
 
 - **`ruff format` leaves the docs alone.** ruff 0.17 formats code in Markdown, which rewrote
@@ -309,18 +316,18 @@
 - **Wheels for every platform SpiriSynq can build**: releases now publish abi3 wheels (Python 3.13 and
   up) for manylinux2014 and musllinux on x86_64 and aarch64, macOS on Intel and Apple Silicon,
   and Windows x64, plus an sdist that builds with Rust 1.96 or newer. A pre-release tag such as
-  `v1.0.0rc1` publishes too, and pip and uv only install it when asked. Pull requests touching
+  `1.0.0rc1` publishes too, and pip and uv only install it when asked. Pull requests touching
   the Rust code or the packaging build every wheel without publishing.
 
 - **The flake builds the Rust side too**: `packages.<system>.interpreters` builds the bundled
   interpreters, and `nix develop .#rust` gives the toolchain `make rust-test` needs (Rust 1.99,
   cargo-llvm-cov, LLVM 23). Its nixpkgs pin moves to nixos-unstable of 2026-11-11.
 
-- **The docs specify SpiriSynq v2**, a Rust core with Python as a binding over it, written ahead of
+- **The docs specify SpiriSynq 1.0**, a Rust core with Python as a binding over it, written ahead of
   the code as the specification it has to meet. They cover objects and field settings, links,
   liveliness, methods and remote methods (key templates, hooks, raw methods, call chaining),
   callbacks, WASM (MicroPython, mamba, Lua, JavaScript, inline WebAssembly) and type identity.
-  The v1 docs move to `docs-v1/` for reference and are no longer built. `rust/ARCHITECTURE.md`
+  The 0.x docs move to `docs-0.x/` for reference and are no longer built. `rust/ARCHITECTURE.md`
   records the design decisions behind them.
 
 - **Follows the Spiri project template** (SpiriProjectTemplates v0.5.0): the docs are a

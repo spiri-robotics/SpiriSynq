@@ -282,7 +282,7 @@ SpiriSynq's own keywords:
 
 | Keyword | Where | Meaning |
 | --- | --- | --- |
-| `x-spirisynq-schema` | root | The schema format's version: `3`. (v1 wrote `2`.) |
+| `x-spirisynq-schema` | root | The schema format's version: `3`. (0.x wrote `2`.) |
 | `x-bases` | root | The `$id`s of the type's syncable base types. |
 | `x-remote-methods` | root | One entry per remote method: `parameters` (a JSON Schema for its arguments), `returns` (each reply's schema), and `description`. |
 | `x-key` | a remote method | The method's key template, if it isn't the method's name. |

@@ -1,10 +1,10 @@
-# Moving from v1
+# Moving from 0.x
 
-v2 keeps the shape of the v1 Python API: a dataclass that subclasses `SyncableObject`, owned with
+SpiriSynq 1.0 keeps the shape of the 0.x Python API: a dataclass that subclasses `SyncableObject`, owned with
 `synq_authoritive=True` and mirrored with `from_topic`, with `@remote_method`s and signals on
 `events`. Most classes move over unchanged. This page lists what doesn't.
 
-v1 and v2 don't talk to each other: the wire protocol changed. Move every process that shares
+0.x and 1.0 don't talk to each other: the wire protocol changed. Move every process that shares
 objects at once.
 
 ## Type identity
@@ -29,26 +29,26 @@ YAML tags no longer name types on the wire. `sr_metadata/<Tag>` is now mounted u
 
 ## Values
 
-v1 serialized values with PyYAML and a type registry. v2 converts a field's value by its
+The 0.x releases serialized values with PyYAML and a type registry. SpiriSynq 1.0 converts a field's value by its
 annotation, so there's nothing to register:
 
-| v1 | v2 |
+| 0.x | 1.0 |
 | --- | --- |
 | `session.register_type_recursive(cls)` | Nothing: the annotation says. For a value whose annotation doesn't (`Any`, `object`), `SpiriSynq.values.register(cls)`. |
 | `to_yaml` / `from_yaml` on a class | `synq_to_value(self)` and a classmethod `synq_from_value(cls, value)`. A `str`, `int` or `float` subclass with a `yaml_tag` needs neither. |
 | `session.type_registry`, `SessionSerializer` | Gone. `SpiriSynq._core.yaml_load` / `yaml_dump` read and write the wire's YAML. |
 | `synq_check_receive_types` | Always on: a value that doesn't fit the annotation is dropped and reported (`synq_signal_bad_data`). |
 
-`bytes` fields travel as YAML (`!!binary`) unless the field has its own encoding: v1's built-in
+`bytes` fields travel as YAML (`!!binary`) unless the field has its own encoding: 0.x's built-in
 `BytesCodec` is gone.
 
 ## Codecs become field hooks
 
-v1's `Codec` classes, registered on the session and chosen by Python type, are replaced by a pair
+0.x's `Codec` classes, registered on the session and chosen by Python type, are replaced by a pair
 of methods on the class, per field: `<field>_before_send` and `<field>_after_receive`. They choose
 the payload, encoding and attachment themselves. See [Custom encoding](../guide/objects.md#custom-encoding).
 
-| v1 | v2 |
+| 0.x | 1.0 |
 | --- | --- |
 | `session.register_codec(JpegCodec())` | `image_before_send(self, image, sample)` and `image_after_receive(self, sample)` on the class |
 | `Codec.encode(value)` returns `(bytes, encoding)` | `before_send` calls `sample.send(payload, encoding=..., attachment=...)` |
@@ -59,7 +59,7 @@ the payload, encoding and attachment themselves. See [Custom encoding](../guide/
 Settings are per field, as class attributes named after the field. See
 [Field settings](../guide/objects.md#field-settings).
 
-| v1 | v2 |
+| 0.x | 1.0 |
 | --- | --- |
 | `<field>_qos: ClassVar[SynqQoS] = SynqQoS(priority=zenoh.Priority.DATA_HIGH)` | `<field>_qos = qos.data_high`, a preset from `SpiriSynq.qos` |
 | `SynqQoS(congestion_control=zenoh.CongestionControl.BLOCK)` | `<field>_reliability = qos.reliable` |
@@ -71,7 +71,7 @@ Settings are per field, as class attributes named after the field. See
 
 ## Signals and state
 
-| v1 | v2 |
+| 0.x | 1.0 |
 | --- | --- |
 | `synq_signal_unknown_path`, `synq_signal_type_mismatch` | `synq_signal_bad_data(path, reason)` |
 | `synq_signal_missing_parent` | Gone: a value for a nested dataclass that's `None` is bad data. |
@@ -84,14 +84,14 @@ Settings are per field, as class attributes named after the field. See
 
 A field that holds another `SyncableObject` holds a link to it: the child is an object of its own,
 on its own topic, and a mirror of the parent holds a mirror of the child. Fields that hold plain
-dataclasses still sync field by field, as in v1. See
+dataclasses still sync field by field, as in 0.x. See
 [Nested objects and links](../guide/nested_objects.md).
 
 ## Remote methods
 
 `@remote_method` methods move over unchanged. Their hooks don't:
 
-| v1 | v2 |
+| 0.x | 1.0 |
 | --- | --- |
 | `@method.client()`: transform the result on the caller | `@method.after_call`: an async generator over the call's replies, yielding what the caller gets. |
 | `@method.client(raw=True)`: take the `zenoh.Reply` | `@method.after_call`, reading each `Reply`'s `payload`, `encoding` and `attachment`. |
@@ -108,7 +108,7 @@ The schema lists methods under `x-remote-methods`, not `x-rpc-endpoints`. See
 
 ## Sessions
 
-| v1 | v2 |
+| 0.x | 1.0 |
 | --- | --- |
 | A default session opened on import | Opened on first use. |
 | `Session(config=zenoh.Config(...))` | `Session(config)`, with zenoh's configuration as a dict or JSON5 text. |

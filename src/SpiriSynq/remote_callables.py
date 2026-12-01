@@ -31,7 +31,7 @@ BYTES = "zenoh/bytes"
 _PLACEHOLDER = re.compile(r"\{([A-Za-z_][A-Za-z0-9_]*)(?::\*\*)?\}")
 
 
-class RpcException(Exception):  # noqa: N818 - its name since v1
+class RpcException(Exception):  # noqa: N818 - its name since 0.x
     """An exception raised by a remote method on its owner, raised again on the caller."""
 
     def __init__(self, kind: str, message: str = "", topic: str | None = None):

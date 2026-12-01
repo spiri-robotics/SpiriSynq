@@ -1,4 +1,4 @@
-# SpiriSynq v2: Rust core architecture
+# SpiriSynq 1.0: Rust core architecture
 
 Status: decisions from the architecture pass of 2026-11-11. Implemented so far: `spirisynq-yaml`,
 `spirisynq-schema`, `spirisynq-core`, `spirisynq-zenoh`, the extension module of
@@ -6,7 +6,7 @@ Status: decisions from the architecture pass of 2026-11-11. Implemented so far: 
 loader: `wat`, `wasm`, and the bundled MicroPython, Lua and QuickJS (WASM properties, methods,
 field hooks and caller hooks).
 
-SpiriSynq v2 moves the protocol into a Rust core. Python becomes a binding on top of it (PyO3). v2
+SpiriSynq 1.0 moves the protocol into a Rust core. Python becomes a binding on top of it (PyO3). 1.0
 may break both the wire protocol and the Python API.
 
 ## JSON Schema is the shared language
@@ -18,7 +18,7 @@ accordingly. It never inspects the binding's native types.
 
 ### Type identity (`$id`)
 
-Every type schema carries an `$id`. In principle it can be any URI. v2 supports two forms:
+Every type schema carries an `$id`. In principle it can be any URI. SpiriSynq 1.0 supports two forms:
 
 - **PyPI as the source of truth** for types defined in a Python package:
   `urn:pypi:<distribution>:<version>:<import path>`, e.g.
@@ -28,7 +28,7 @@ Every type schema carries an `$id`. In principle it can be any URI. v2 supports 
 - **Baked-in UUID** for types not on PyPI, or with no source of truth: the author puts
   `<uuid>:<version>` in the class.
 
-Other sources of truth (for example crates.io for Rust-defined types) may come later. v2 starts with no
+Other sources of truth (for example crates.io for Rust-defined types) may come later. SpiriSynq 1.0 starts with no
 Rust-defined types.
 
 There are no evolution rules. Keeping a type backwards compatible is up to its implementors.
@@ -42,7 +42,7 @@ the bindings, which check values against it.
 
 ```yaml
 $schema: https://json-schema.org/draft/2020-12/schema
-x-spirisynq-schema: 3        # format version; v1 wrote 2
+x-spirisynq-schema: 3        # format version; 0.x wrote 2
 $id: urn:pypi:spirirobot:1.2.0:spirirobot.Robot
 x-bases: [urn:pypi:spirirobot:1.2.0:spirirobot.Vehicle]   # syncable base types
 properties:                  # one per synced field (synq_skip_sync fields are left out)
@@ -106,7 +106,7 @@ x-wasm: {...}                # see "Code entries and loaders"
   subscriptions. An object only subscribes to keys it knows how to handle.
 - **Mirrors** subscribe to every path in their type tree.
 - **Authoritative objects** also subscribe to their paths, so that anyone can write to a field
-  (same as v1: a put on `<path>/<field>`). A per-field setting turns off incoming writes on the
+  (same as 0.x: a put on `<path>/<field>`). A per-field setting turns off incoming writes on the
   authoritative object. It is the receive-side counterpart of `synq_skip_sync`; the name is not
   chosen yet (for example `synq_ignore_incoming`).
 - **Lazy publish** only works on fields where incoming writes are turned off. Zenoh's matching
@@ -144,7 +144,7 @@ x-wasm: {...}                # see "Code entries and loaders"
 
 - Each authoritative object declares a zenoh liveliness token,
   `<topic>/sr_alive/<zid of the owner's session>`. The token says whether the object is alive,
-  and which session owns it. It replaces the v1 tombstone.
+  and which session owns it. It replaces the 0.x tombstone.
 - Mirrors **do nothing** when a token disappears or reappears. They only report it. One
   exception (decided 2026-11-11): until a state fetch completes, a mirror fetches again,
   in the core, whenever an owner's token appears, including one that appears during a fetch
@@ -160,9 +160,9 @@ x-wasm: {...}                # see "Code entries and loaders"
 
 ## Nested objects are links
 
-v1 duplicates nested objects. A child keeps its own address, and every change to it is published
+SpiriSynq 0.x duplicates nested objects. A child keeps its own address, and every change to it is published
 twice: on its own key and again under its parent's key. The parent's `sr_rehydrate` and schema also
-inline the child's state and address. v2 only removes that duplication:
+inline the child's state and address. 1.0 only removes that duplication:
 
 - A field that holds a syncable object is a **link** on the wire: `!Link <topic>`. The parent's
   schema and `sr_rehydrate` contain only the link. The child is described by its own schema and
@@ -170,7 +170,7 @@ inline the child's state and address. v2 only removes that duplication:
 - An object, a mirror and a link are interchangeable in a field. `foo.bar = Bar()` and
   `foo.bar = Link("some/topic")` are treated the same way, and both go on the wire as a link.
 - A link can point anywhere. A child's default topic is derived from its parent
-  (`<parent>/<field>`). Assigning the child to the parent's field sets its parent, as in v1
+  (`<parent>/<field>`). Assigning the child to the parent's field sets its parent, as in 0.x
   (decided 2026-11-11).
 - Children outlive their parents: closing a parent leaves its children open.
 - Reassigning `foo.bar` drops the old object. Python garbage-collects it, which closes it, and the
@@ -681,8 +681,8 @@ A Cargo workspace in `rust/`. Lower crates know nothing about the ones above the
   `python-source = "src"`, manifest `rust/spirisynq-python/Cargo.toml`). Decided 2026-11-11:
   changed here in the project itself, no template variant; `uvx copier update` carries the local
   change through template updates.
-- **v2 replaces v1** (decided 2026-11-11): `src/SpiriSynq/` is rebuilt on the core in place, not
-  kept beside it. v1 and v2 peers can't talk to each other.
+- **1.0 replaces 0.x** (decided 2026-11-11): `src/SpiriSynq/` is rebuilt on the core in place, not
+  kept beside it. 0.x and 1.0 peers can't talk to each other.
 
 ### The Python extension module
 
