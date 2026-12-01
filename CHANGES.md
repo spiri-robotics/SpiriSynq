@@ -58,6 +58,15 @@
   the calling thread, in an event loop of their own, not on a SpiriSynq thread; only a blocking
   call made on a running loop still sends them to one.
 
+- **Every peer applies every write.** Any process can set a field, and every process following that
+  field's key takes the write in the order it arrives: the authoritative object is no longer a
+  referee for writes. What its callbacks change is published as usual, so an owner that clamps or
+  rejects a value publishes its own; a value it was given isn't put out again, because every process
+  that could hear it already has it. A field marked `x-ignore-incoming` stays the owner's alone, on
+  owners and mirrors alike. Peers keep exchanging fields when the owner's process is out of range;
+  remote method calls still fail there. 1.0.0rc1 sent every write through the owner instead: see
+  "Every peer applies every write" in the design document.
+
 ### Fixes
 
 - **A remote method's key starts with `@`**: `<topic>/@<method>`, or `<topic>/@` and its key
@@ -85,7 +94,8 @@
   field may hold a `Link`, so code checks before reading the target; and bytes for DOM APIs are
   `BlobPart`s.
 - **Design and protocol docs, back from 0.x.** "Design and background" explains why SpiriSynq works
-  the way it does: Zenoh with no broker, one owner confirming every write, a key per field, links,
+  the way it does: Zenoh with no broker, one authoritative object that confirmed every write
+  (1.0 applies writes at every process instead: see Unreleased), a key per field, links,
   liveliness, schemas, YAML, WASM, security through Zenoh's access control, and what SpiriSynq
   leaves to you. "Wire protocol" is 1.0's specification for implementers and debugging: keys,
   payloads, the built-in queries, remote calls and key templates, with captured examples.
@@ -111,6 +121,10 @@
 - **`tests/core/test_generate.py`** calls `_core.generate_schemas` itself, for Python and TypeScript.
   The extension module's coverage is measured by `tests/core`, which never imports the command line,
   so `synq schema generate`'s entry point went unmeasured and `make rust-test` failed its 100% gate.
+
+- **Writes between mirrors, and the owner's own `x-ignore-incoming` fields**, at the core and over a
+  real zenoh network: peers applying each other's puts, one put per write, a plain Zenoh client's put
+  applied by a mirror, and an owner's clamp replacing a mirror's write everywhere.
 
 ### Internal
 - **The release is 1.0, and what came before is 0.x.** The docs, the changelog and some code

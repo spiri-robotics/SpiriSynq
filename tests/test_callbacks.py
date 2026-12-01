@@ -55,6 +55,15 @@ def test_owner_callbacks_run_however_a_field_changes(other):
     wait_for(lambda: mirror.peak_current_a == 40.0)
 
 
+def test_an_owner_clamp_replaces_a_mirrors_write_everywhere(other):
+    battery = Battery("battery", synq_authoritive=True)
+    mirror = Battery.from_topic("host/battery", session=other)
+    mirror.limit = 10  # under the floor the owner keeps
+    wait_for(lambda: battery.limit == 50)  # the owner's callback clamps the write
+    # The owner doesn't republish what it was given: it publishes what it settled on.
+    wait_for(lambda: mirror.limit == 50)
+
+
 def test_mirror_callbacks_change_only_that_mirror(other):
     battery = Battery("battery", synq_authoritive=True)
     mirror = Battery.from_topic("host/battery", session=other)

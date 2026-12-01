@@ -41,7 +41,7 @@ fn owner_values_reach_mirrors_and_not_the_owner() {
 }
 
 #[test]
-fn a_mirrors_write_goes_to_the_owner_which_confirms_it() {
+fn a_mirrors_write_reaches_the_owner_without_another_publish() {
     let nodes = network(2);
     let owner = owner(&nodes[0], "robot/battery", ObjectOptions::default());
     let mirror = mirror(&nodes[1], "robot/battery", ObjectOptions::default());
@@ -51,11 +51,17 @@ fn a_mirrors_write_goes_to_the_owner_which_confirms_it() {
     let (data, origin) = incoming(&nodes[0], "voltage");
     assert_eq!(origin, Origin::Write);
     let Data::Value(value) = data else { panic!("{data:?}") };
+    // The binding applies what arrived; it doesn't put the write out again.
     nodes[0]
-        .with(|s| s.set_field(owner, "voltage", value))
+        .with(|s| s.set_field_local(owner, "voltage", value))
         .unwrap();
-    let (data, origin) = incoming(&nodes[1], "voltage");
-    assert_eq!((data, origin), (Data::Value(v("11.0")), Origin::Owner));
+    assert_eq!(
+        nodes[0].with(|s| s.field(owner, "voltage").map(|state| state.cloned())),
+        Ok(Some(v("11.0")))
+    );
+    while let Some(notice) = quiet(&nodes[1]) {
+        assert!(!matches!(notice, Notice::Incoming { .. }), "{notice:?}");
+    }
 }
 
 #[test]
@@ -76,7 +82,7 @@ fn a_mirror_on_the_owners_own_node() {
 }
 
 #[test]
-fn a_put_without_source_info_is_a_write_but_not_the_owners() {
+fn a_plain_put_reaches_the_owner_and_the_mirrors_alike() {
     let nodes = network(3);
     owner(&nodes[0], "robot/battery", ObjectOptions::default());
     mirror(&nodes[2], "robot/battery", ObjectOptions::default());
@@ -88,9 +94,10 @@ fn a_put_without_source_info_is_a_write_but_not_the_owners() {
         .unwrap();
     let (data, origin) = incoming(&nodes[0], "voltage");
     assert_eq!((data, origin), (Data::Value(v("9.0")), Origin::Write));
-    while let Some(notice) = quiet(&nodes[2]) {
-        assert!(!matches!(notice, Notice::Incoming { .. }), "{notice:?}");
-    }
+    // A put with no `SourceInfo` is someone else's write: a mirror applies it too. The owner isn't
+    // a referee for writes.
+    let (data, origin) = incoming(&nodes[2], "voltage");
+    assert_eq!((data, origin), (Data::Value(v("9.0")), Origin::Write));
 }
 
 fn raw_image() -> ObjectOptions {

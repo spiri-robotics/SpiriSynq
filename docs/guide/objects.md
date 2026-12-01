@@ -144,7 +144,7 @@ A mirror:
 
 - fetches the full state from the owner when it starts, then follows changes;
 - forwards remote method calls to the owner;
-- can write fields, which the owner applies (see below).
+- can write fields, which every other process applies (see below).
 
 SpiriSynq doesn't stop you running two authoritative instances on one topic, but the result is
 undefined.
@@ -226,9 +226,10 @@ type's schema, and nothing else. A key that isn't in the schema is never deliver
 
 ### Writes from mirrors
 
-Any process can set a field, and the owner applies it like a local change. To make a field
-read-only from the network, turn off incoming writes for it on the authoritative object. The
-owner then ignores writes from other processes to that field, and its own value is the only one.
+Any process can set a field: it puts the value on the field's key, and every process following
+that field takes it, the owner included. To make a field read-only from the network, turn off
+incoming writes for it on the authoritative object. The other processes then ignore writes to that
+field, and the owner's value is the only one.
 
 ::::{tab-set}
 :sync-group: lang

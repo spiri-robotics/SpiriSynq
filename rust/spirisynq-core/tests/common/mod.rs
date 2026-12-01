@@ -132,8 +132,9 @@ pub fn pair() -> (Net, ObjectId, ObjectId) {
     (net, owner, mirror)
 }
 
-/// Run the network as a binding would: apply every incoming value (an owner publishes it on, a
-/// mirror keeps it), until nothing is left to do. Every notice each session got.
+/// Run the network as a binding would: apply every incoming value without publishing it again,
+/// until nothing is left to do. Every notice each session got. A value that came from another
+/// process is already on the wire, so nobody sends it out a second time.
 pub fn settle(net: &mut Net) -> Vec<Vec<Notice>> {
     let mut all = vec![Vec::new(); net.sessions()];
     loop {
@@ -146,15 +147,13 @@ pub fn settle(net: &mut Net) -> Vec<Vec<Notice>> {
                     object,
                     path,
                     data: Data::Value(value),
-                    origin,
+                    ..
                 } = &notice
                 {
                     let session = net.session(i);
-                    match origin {
-                        Origin::Write => session.set_field(*object, path, value.clone()),
-                        _ => session.set_field_local(*object, path, value.clone()),
-                    }
-                    .unwrap();
+                    session
+                        .set_field_local(*object, path, value.clone())
+                        .unwrap();
                 }
                 got.push(notice);
             }

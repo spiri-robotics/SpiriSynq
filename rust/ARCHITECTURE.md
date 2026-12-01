@@ -313,8 +313,8 @@ Built for properties and methods, with every loader (2026-11-12).
 - The engine doesn't run WASM: a `WasmHost` does (`spirisynq-extism` natively, the browser's own
   engine later). `Session::wasm_job` takes a snapshot of the object's fields into a `Frame`; the
   host runs the code against the frame, holding no lock on the engine; `Session::finish_wasm`
-  sets the fields the code set, as `set_field` does (an owner publishes, a mirror writes to the
-  owner), and reads the result. If the code fails, nothing is set.
+  sets the fields the code set, as `set_field` does (an owner publishes, a mirror puts the value
+  on the field's key), and reads the result. If the code fails, nothing is set.
 - The entry function's input is `{"self": {...fields}, "args": {...}}`; its output is its
   result as JSON, empty for `null`. Code sees values as the schema describes them: tags are
   dropped and bytes are base64 strings. Fields without a value, and fields with their own
@@ -606,15 +606,18 @@ YAML (encoding `application/yaml`); everything else passes through to the bindin
 `uuid:<uuid>`, `uri:<escaped URI>`), mounted for the type and each of its bases, so
 `**/sr_metadata/<type>` finds every object of a type, whatever its version.
 
-- **Fields: the owner confirms.** A mirror applies only values its owner published. A write from
-  a mirror is a put on the field's key; the owner applies it (or ignores it, with
-  `ignore_incoming`), runs its callbacks, and republishes the result, so every mirror converges
-  on the owner's value. The writing mirror shows its own value at once, until the owner's
-  arrives. The owner is the session named by the newest liveliness token, or, before one
-  arrives, the session that answered the state fetch.
-- **Sources** are zenoh `SourceInfo`: a mirror checks the session id; an owner drops its own
-  echoes by publisher. A sample without `SourceInfo` is never taken as the owner's. `SourceInfo`
-  is self-reported, so this is consistency, not security: ACLs on the field keys are.
+- **Fields: every peer applies every write.** Any process can put a value on a field's key. Each
+  process following the key applies what arrives, in arrival order, and drops only the puts its own
+  publishers sent. Nobody republishes what it applied: `set_field_local` changes the core's copy
+  without a put, because every process that could hear the write already has it. The owner runs its
+  callbacks over what it applied, and what they change is published as an ordinary put. A field with
+  `ignore_incoming` is the exception: there only puts whose `SourceInfo` names the owner's session
+  apply, so the owner keeps that field alone. The owner is the session named by the newest liveliness
+  token, or, before one arrives, the session that answered the state fetch.
+- **Sources** are zenoh `SourceInfo`: a process drops its own echoes by publisher, and an
+  `ignore_incoming` field checks the session id. A sample without `SourceInfo` is never taken as the
+  owner's. `SourceInfo` is self-reported, so this is consistency, not security: ACLs on the field
+  keys are.
 - **Full state** (`sr_rehydrate`): one reply per field, keyed `<topic>/<field>` and exactly as
   the field's put would be (payload, encoding, attachment), so custom encodings and shared memory
   work for it too. Fields with `x-skip-rehydrate` and fields never set are left out. The get

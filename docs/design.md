@@ -96,22 +96,35 @@ Every other copy is a mirror.
 A distributed object could instead let every copy be equal, and merge concurrent writes (a CRDT),
 or elect a leader. SpiriSynq doesn't. Robot state almost always has a natural owner: the process
 attached to the battery knows its voltage, the camera service knows its exposure. Giving that
-process the final say keeps the model simple, and puts the code that decides what a value
+process the object's queries and its liveliness token keeps the model simple, and puts the code that decides what a value
 *means* (clamping it, rejecting it, acting on it) in one place.
 
-### The owner confirms every write
+### Every peer applies every write
 
-A mirror can set a field. The write goes to the owner, which applies it (or ignores it, if the
-field ignores incoming writes), runs its callbacks, and publishes the result. Mirrors only ever
-apply values that the owner published.
+A mirror can set a field: it puts the value on the field's key, like anyone else. Every process
+following that key applies the put in the order it arrives, whoever sent it. The owner does not put
+the write out again, because everyone who could hear it already has it.
 
-This matters when two mirrors write the same field at once. If every copy applied every write as
-it arrived, copies that saw the writes in different orders would end up with different values,
-and stay that way. With the owner confirming, every mirror ends up with the owner's value. The
-mirror that wrote shows its own value at once, until the owner's arrives.
+This matters when two mirrors write the same field at once. Peers that see the writes in different
+orders end up with different values for a while. Soft state heals it: a per-field refresh brings
+back what the owner holds, and a state fetch brings the whole object (see
+[How fields sync](guide/objects.md#how-fields-sync)). SpiriSynq is best-effort by design. A Zenoh
+router that keeps samples and replicates them can bring an owner up to date on writes it missed
+while out of range; SpiriSynq works with such a router, and doesn't need one.
 
-SpiriSynq 0.x applied writes in arrival order everywhere. 1.0 made the owner the referee for this
-reason.
+The authoritative object stays the process that answers queries and holds the liveliness token. It
+is not a referee for writes. With the owner out of range, peers keep exchanging field writes, and
+only remote method calls fail (see [Liveliness](guide/liveliness.md)). What an owner's callbacks do
+to a write is published as usual, so an owner that clamps a value ends up publishing its own (see
+[Callbacks](guide/callbacks.md)).
+
+One field setting is the exception. A field with `<field>_ignore_incoming` is the owner's alone:
+mirrors ignore other mirrors' writes to it and take only the owner's.
+
+SpiriSynq 0.x applied writes in arrival order everywhere. 1.0.0rc1 made the owner a referee for
+every write, so that copies converged on one value. That cost more than it was worth in a
+best-effort system: every write went through one process, and peers stopped sharing state when that
+process was away. 1.0 applies writes everywhere again.
 
 ### No consensus, no failover
 

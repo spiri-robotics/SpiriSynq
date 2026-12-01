@@ -36,7 +36,8 @@ mirror.synq.onAlive((alive) => console.log("owner alive:", alive));
 ::::
 
 That is all a mirror does. When the owner goes away, the mirror keeps its last known state and
-stays declared. When the owner comes back, the mirror doesn't fetch its state again on its own.
+stays declared: it still follows field writes from the other processes in range, and only remote
+method calls fail. When the owner comes back, the mirror doesn't fetch its state again on its own.
 Your callback decides what to do.
 
 ### When a departure is noticed

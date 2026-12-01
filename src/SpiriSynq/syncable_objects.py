@@ -196,7 +196,7 @@ def _plan(cls: type) -> dict[str, _Field]:
 
 # --- how this thread is applying a change ---------------------------------------------------
 
-NORMAL, LOCAL, QUIET = "normal", "local", "quiet"
+NORMAL, LOCAL, QUIET, APPLIED = "normal", "local", "quiet", "applied"
 _state = threading.local()
 
 
@@ -214,8 +214,9 @@ def _mode(obj) -> str:
 def _applying(obj, mode: str):
     """Within the block, changes to `obj`'s attributes on this thread are applied as `mode`
     says: `NORMAL` publishes them, `LOCAL` changes a mirror's copy only, `QUIET` tells the core
-    nothing (it already knows). Only `obj`'s: a signal handler that runs meanwhile and sets
-    another object's fields publishes them as usual."""
+    nothing (it already knows), `APPLIED` tells the core nothing and leaves the owner's callbacks
+    to the caller, which runs them once the value is in place. Only `obj`'s: a signal handler that
+    runs meanwhile and sets another object's fields publishes them as usual."""
     modes = _modes()
     old = modes.get(id(obj))
     modes[id(obj)] = mode
@@ -593,7 +594,7 @@ class SyncableObject:
             self.synq_session.node.set_field_local(
                 self._synq_id, type(self).synq_key_of(path), to_value(value)
             )
-        if self.synq_authoritive:
+        if self.synq_authoritive and mode != APPLIED:
             self._synq_callbacks("owner", path, value)
 
     def _synq_send(self, path: str, value) -> None:
@@ -671,11 +672,9 @@ class SyncableObject:
         except Exception as e:
             self._synq_bad(path, str(e))
             return
-        if self.synq_authoritive:
-            with _applying(self, NORMAL):
-                if not self._synq_set(path, value):
-                    self._synq_bad(path, "the dataclass holding it is None")
-            return
+        # An incoming write is already on the wire: everyone who could hear it has it, so the
+        # value is applied without being sent out again. The owner's own callbacks run, and what
+        # they change is published as usual.
         if wire is not None and not f.hooked:
             try:
                 changed = self.synq_session.node.set_field_local(self._synq_id, notice.path, wire)
@@ -685,7 +684,6 @@ class SyncableObject:
             if not changed and self._synq_same(path, wire):
                 return
         self._synq_apply(path, value)
-        self._synq_callbacks("mirror", path, value)
 
     def _synq_same(self, path: str, wire) -> bool:
         try:
@@ -694,13 +692,18 @@ class SyncableObject:
             return False
 
     def _synq_apply(self, path: str, value) -> None:
-        """Set a mirror's copy of a field to what the core already holds."""
+        """Set a field to what the core already holds, then run this object's callbacks for it. An
+        owner applies an incoming write as `APPLIED`: it is on the wire already."""
         f = _plan(type(self))[path]
-        if self.synq_follow_links:
+        if self.synq_follow_links and not self.synq_authoritive:
             value = self._synq_follow(path, value, f.hint)
-        with _applying(self, QUIET):
+        with _applying(self, APPLIED if self.synq_authoritive else QUIET):
             if not self._synq_set(path, value):
                 self._synq_bad(path, "the dataclass holding it is None")
+                return
+            self._synq_callbacks("owner" if self.synq_authoritive else "mirror", path, value)
+        if self.synq_authoritive:
+            return
         if any(e.get("role") == "on_change_mirror" for e in self._synq_wasm().values()):
             self._synq_refresh()
 

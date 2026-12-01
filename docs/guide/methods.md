@@ -127,7 +127,8 @@ The answer depends on an argument the owner doesn't know, and asking the owner w
 trip for arithmetic the ground station can do itself.
 
 A method can also set fields. On a mirror, that is a write like any other: it is published, and
-the owner applies it (see [Writes from mirrors](objects.md#writes-from-mirrors)).
+every process following the field applies it (see
+[Writes from mirrors](objects.md#writes-from-mirrors)).
 
 Use a method for a calculation over the fields that readers need. For work that must happen on
 the owner, use a [remote method](remote_methods.md).

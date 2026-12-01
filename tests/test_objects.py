@@ -199,6 +199,42 @@ def test_ignored_writes_and_lazy_fields(other):
     wait_for(lambda: mirror.reading == 1.0)
 
 
+def test_mirrors_keep_exchanging_writes_when_the_owner_closes(other, open_session):
+    battery = owner(voltage=12.5)
+    one = Battery.from_topic("host/battery", session=other)
+    two = Battery.from_topic("host/battery", session=open_session())
+    wait_for(lambda: two.voltage == 12.5)
+    battery.close()
+    wait_for(lambda: not one.synq_alive and not two.synq_alive)
+
+    one.voltage = 7.0
+    # With the owner out of range the peers still exchange field writes; only remote calls fail.
+    wait_for(lambda: two.voltage == 7.0)
+    assert (one.voltage, two.voltage) == (7.0, 7.0)
+
+
+def test_mirrors_ignore_writes_to_a_field_the_owner_keeps(other, open_session):
+    @dataclass
+    class Mix(SyncableObject):
+        synq_type_id = "8f8a6c1e-3b7d-4c9a-8e5f-1a2b3c4d5e6f:1"
+        plain: int = 0
+        owned_only: int = 0
+        owned_only_ignore_incoming = True
+
+    quiet = Mix("mix", synq_authoritive=True)
+    one = Mix.from_topic("host/mix", session=other)
+    two = Mix.from_topic("host/mix", session=open_session())
+
+    one.owned_only = 5
+    one.plain = 7
+    wait_for(lambda: two.plain == 7)  # `one`'s puts do reach `two`
+    # A field the owner keeps stays the owner's on a mirror too.
+    assert (two.owned_only, quiet.owned_only) == (0, 0)
+
+    quiet.owned_only = 9
+    wait_for(lambda: two.owned_only == 9 and one.owned_only == 9)
+
+
 def test_field_settings_must_be_presets():
     @dataclass
     class Wrong(SyncableObject):
@@ -275,7 +311,8 @@ def test_an_owner_reports_writes_it_cant_apply(other):
     battery.synq_signal_bad_data.connect(lambda path, reason: bad.append(reason))
     other.node.send_raw(mirror._synq_id, "gps/latitude", _core.Sample(b"5.0", "application/yaml"))
     wait_for(lambda: bad)
-    assert "is None" in bad[0]
+    # The core's copy can't hold it either: an owner reports what the core says, as a mirror does.
+    assert "isn't there to hold" in bad[0]
 
 
 @dataclass

@@ -78,3 +78,12 @@ revisions:
       `docs-0.x/`. No behaviour changes.
     author: Spiri Robotics
     draft: true
+  - revision: "0.10"
+    date: 2026-12-01
+    summary: >-
+      Every process applies every field write in arrival order; the authoritative object answers
+      queries and holds the liveliness token, but is no longer a referee for writes. `x-ignore-incoming`
+      keeps the other processes' writes off one field on owners and mirrors alike. The design,
+      overview, protocol and objects pages say so.
+    author: Spiri Robotics
+    draft: true

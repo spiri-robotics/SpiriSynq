@@ -134,20 +134,19 @@ plus the publisher's `eid`) and a sequence number. Zenoh doesn't add it; SpiriSy
 
 ### Who applies what
 
-- **The owner** subscribes to its own field keys, and applies any put that isn't from its own
-  publisher, unless the field ignores incoming writes (`<field>_ignore_incoming`). It then
-  publishes the result as an ordinary put, so every mirror sees it. A put with no `SourceInfo`
-  counts as a write from someone else.
-- **A mirror** applies only puts from the owner: those whose `SourceInfo` names the owner's
-  session. The owner is the session named by the newest `sr_alive` token, or, before a token
-  is seen, the session that answered the state fetch. A put with no `SourceInfo` is never the
-  owner's.
-- **A mirror writing a field** puts the value on the field's key like anyone else, and shows the
-  value locally until the owner's arrives.
+- **Every process** following a field's key applies every put on it, in the order the puts
+  arrive, whoever sent them. The only puts dropped are the ones its own publishers sent, which
+  `SourceInfo` names. A put with no `SourceInfo` is such a put from someone else: it counts.
+- **The owner** runs its callbacks over what it applied, and publishes what they change as an
+  ordinary put. It does not put the write it was given out again: every process that could hear
+  it has it.
+- **A field that ignores incoming writes** (`<field>_ignore_incoming`) is the owner's alone: the
+  other processes take only puts whose `SourceInfo` names the owner's session, and drop the rest.
+  The owner is the session named by the newest `sr_alive` token, or, before a token is seen, the
+  session that answered the state fetch. A put with no `SourceInfo` is never the owner's.
 
-For example, a plain Zenoh client putting `9.0` on `myhost/probe/speed` produces two samples on
-that key: its own (no `SourceInfo`, ignored by mirrors), then the owner's `9.0` (applied by
-mirrors).
+For example, a plain Zenoh client putting `9.0` on `myhost/probe/speed` produces one sample on that
+key. The owner applies it, and so does every process following the field.
 
 ### QoS
 
@@ -296,7 +295,7 @@ SpiriSynq's own keywords:
 | `x-skip-rehydrate` | a property | Left out of the full state. |
 | `x-priority` | a property | Its QoS preset, if it isn't `data`: `real_time`, `interactive_high`, `interactive_low`, `data_high`, `data_low` or `background`. |
 | `x-reliable` | a property | It's sent reliably. |
-| `x-ignore-incoming` | a property | Its owner ignores writes to it. |
+| `x-ignore-incoming` | a property | Only its owner's writes to it apply: the other processes ignore the rest. |
 | `x-lazy` | a property | Its owner publishes it only while someone listens. |
 | `x-python-type` | a value | The Python class of a value the schema can't otherwise describe; for display only. |
 
@@ -376,8 +375,8 @@ An owner of an object at `T`:
 
 - [ ] Declare a publisher for its fields, and put each change on `T/<field key>`, with
   `SourceInfo`.
-- [ ] Subscribe to its field keys; apply puts not from its own publisher, unless the field
-  ignores incoming writes; publish the result.
+- [ ] Subscribe to its field keys, except those that ignore incoming writes; apply every put
+  not from its own publisher, in arrival order, without putting it out again.
 - [ ] Declare the liveliness token `T/sr_alive/<zid>`.
 - [ ] Answer `T/sr_rehydrate`, `T/sr_metadata` and `T/sr_object_schema`, and the `<type>` mounts
   for the type and each base.
@@ -387,5 +386,6 @@ An owner of an object at `T`:
 A mirror of an object at `T`:
 
 - [ ] Subscribe to its field keys and to `T/sr_alive/*`, **then** query `T/sr_rehydrate`.
-- [ ] Apply only puts from the owner's session.
+- [ ] Apply puts from every process, in arrival order; for a field that ignores incoming
+  writes, only those from the owner's session.
 - [ ] To write a field, put on its key; to call a method, query its key with consolidation off.

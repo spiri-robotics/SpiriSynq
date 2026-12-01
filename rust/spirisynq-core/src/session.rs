@@ -623,11 +623,12 @@ impl Session {
         Ok(())
     }
 
-    /// Set a field, and publish it if it changed: on an owner to the mirrors (unless it's lazy and
-    /// nobody listens), on a mirror as a write to the owner. Whether it changed.
+    /// Set a field, and publish it if it changed: on an owner to everyone following the field
+    /// (unless it's lazy and nobody listens), on a mirror as its own write. Whether it changed.
     ///
-    /// On an owner, this is also how a write from another process is applied, once the binding
-    /// has checked it.
+    /// A write that arrived from another process is applied with
+    /// [`set_field_local`](Self::set_field_local), not republished: everyone who could hear the
+    /// write already has it.
     pub fn set_field(&mut self, object: ObjectId, path: &str, value: Value) -> Result<bool, Error> {
         self.object(object)?.check_field(path)?;
         let sample = wire::yaml_sample(&value)?;
@@ -638,8 +639,8 @@ impl Session {
         Ok(changed)
     }
 
-    /// Set a mirror's field without publishing it: apply a value from the owner, or a mirror
-    /// callback's write. Whether it changed.
+    /// Set a field without publishing it: apply a value that arrived from another process, or a
+    /// mirror callback's write. Whether it changed.
     pub fn set_field_local(
         &mut self,
         object: ObjectId,
@@ -648,9 +649,6 @@ impl Session {
     ) -> Result<bool, Error> {
         let obj = self.object_mut(object)?;
         obj.check_field(path)?;
-        if obj.role.mirror_mut().is_none() {
-            return Err(Error::NotMirror);
-        }
         obj.set(path, value)
     }
 
@@ -1311,28 +1309,36 @@ impl Session {
             return;
         };
         let obj = &self.objects[&object];
-        let origin = match &obj.role {
-            Role::Owner { .. } => {
-                if let Source::Local(e) = &source
-                    && self.routes.get(e).is_some_and(|(o, _)| *o == object)
-                {
-                    return;
-                }
-                Origin::Write
+        // A put this session sent on this field's own publisher is what it wrote: not a write to
+        // apply.
+        if let Source::Local(e) = &source
+            && self
+                .routes
+                .get(e)
+                .is_some_and(|(o, route)| *o == object && matches!(route, Route::FieldPub(_)))
+        {
+            return;
+        }
+        let from_owner = match (&obj.role, &source) {
+            (Role::Mirror { owner: Some(o), .. }, Source::Remote(z)) => z == o,
+            (Role::Mirror { owner, .. }, Source::Local(e)) => {
+                owner.as_ref() == Some(&self.zid) && self.is_owner_of(*e, &obj.topic)
             }
-            Role::Mirror { owner, .. } => {
-                let from_owner = match (&source, owner) {
-                    (Source::Remote(z), Some(owner)) => z == owner,
-                    (Source::Local(e), Some(owner)) => {
-                        *owner == self.zid && self.is_owner_of(*e, &obj.topic)
-                    }
-                    _ => false,
-                };
-                if !from_owner {
-                    return;
-                }
-                Origin::Owner
-            }
+            _ => false,
+        };
+        // Every put on the field's key is applied, in the order it arrives, whoever sent it: an
+        // authoritative object answers queries and holds the token, it isn't a referee for
+        // writes. A field with `x-ignore-incoming` stays the owner's alone, on a mirror too.
+        if matches!(obj.role, Role::Mirror { .. })
+            && !from_owner
+            && obj.options(&path).ignore_incoming
+        {
+            return;
+        }
+        let origin = match obj.role {
+            Role::Owner { .. } => Origin::Write,
+            Role::Mirror { .. } if from_owner => Origin::Owner,
+            Role::Mirror { .. } => Origin::Write,
         };
         let notice = obj.notice(object, &path, sample, origin);
         if let Role::Mirror {

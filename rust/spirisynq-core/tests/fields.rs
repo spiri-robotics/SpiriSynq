@@ -56,7 +56,7 @@ fn unchanged_values_arent_published() {
 }
 
 #[test]
-fn mirror_writes_go_through_the_owner() {
+fn mirrors_write_to_each_other_directly() {
     let (mut net, owner, mirror) = pair();
     net.add_session();
     let other = net
@@ -75,17 +75,41 @@ fn mirror_writes_go_through_the_owner() {
         Ok(Some(&v("11.0")))
     );
     let got = settle(&mut net);
+    // One put on the key: the owner applies the write and does not send it out again.
     assert_eq!(
         net.trace(),
-        [
-            "1 put robot/battery/voltage application/yaml 11.0",
-            "0 put robot/battery/voltage application/yaml 11.0",
-        ]
+        ["1 put robot/battery/voltage application/yaml 11.0"]
     );
-    // The owner hears the write; the other mirror only hears the owner.
     assert_eq!(got[0], [incoming(owner, "voltage", "11.0", Origin::Write)]);
-    assert_eq!(got[1], [incoming(mirror, "voltage", "11.0", Origin::Owner)]);
-    assert_eq!(got[2], [incoming(other, "voltage", "11.0", Origin::Owner)]);
+    // The mirror that wrote hears its own put back, and drops it.
+    assert_eq!(got[1], []);
+    assert_eq!(got[2], [incoming(other, "voltage", "11.0", Origin::Write)]);
+    assert_eq!(net.session(0).field(owner, "voltage"), Ok(Some(&v("11.0"))));
+    assert_eq!(net.session(2).field(other, "voltage"), Ok(Some(&v("11.0"))));
+}
+
+#[test]
+fn a_mirror_applies_a_write_while_the_owner_is_gone() {
+    let (mut net, _owner, mirror) = pair();
+    net.add_session();
+    let other = net
+        .session(2)
+        .create_mirror("robot/battery", battery(), ObjectOptions::default())
+        .unwrap();
+    settle(&mut net);
+    // The owner's process dies: its token goes, and nothing answers queries.
+    net.disconnect(0);
+    settle(&mut net);
+    net.clear_trace();
+
+    assert_eq!(
+        net.session(1).set_field(mirror, "voltage", v("7.0")),
+        Ok(true)
+    );
+    let got = settle(&mut net);
+    // The peers keep exchanging writes; only remote calls fail.
+    assert_eq!(got[2], [incoming(other, "voltage", "7.0", Origin::Write)]);
+    assert_eq!(net.session(2).field(other, "voltage"), Ok(Some(&v("7.0"))));
 }
 
 #[test]
@@ -135,27 +159,55 @@ fn ignored_fields_have_no_subscriber() {
 }
 
 #[test]
-fn mirrors_only_listen_to_the_owner() {
-    let (mut net, _owner, mirror) = pair();
-    // A process that isn't the owner puts on the field's key: here, another owner on the same
-    // topic, which SpiriSynq doesn't stop.
+fn ignore_incoming_fields_take_only_the_owners_write() {
+    let ignore = FieldOptions {
+        ignore_incoming: true,
+        ..FieldOptions::default()
+    };
+    let mut net = Net::new();
     net.add_session();
-    let rogue = net
-        .session(2)
-        .create_owner("robot/battery", battery(), ObjectOptions::default())
+    let owner = net
+        .session(0)
+        .create_owner("robot/battery", battery(), options(&[("voltage", ignore)]))
+        .unwrap();
+    net.session(0)
+        .set_field(owner, "voltage", v("12.5"))
         .unwrap();
     net.run();
-    notices(net.session(1));
+    net.add_session();
+    let mirror = net
+        .session(1)
+        .create_mirror("robot/battery", battery(), options(&[("voltage", ignore)]))
+        .unwrap();
+    settle(&mut net);
+    net.add_session();
+    let other = net
+        .session(2)
+        .create_mirror("robot/battery", battery(), ObjectOptions::default())
+        .unwrap();
+    settle(&mut net);
+
+    // Another mirror writes the field: this one ignores it, because the field is the owner's.
     net.session(2)
-        .set_field(rogue, "voltage", v("1.0"))
+        .set_field(other, "voltage", v("1.0"))
         .unwrap();
     let got = settle(&mut net);
-    // The mirror follows the token that appeared last, which is the rogue's.
-    assert_eq!(got[1], [incoming(mirror, "voltage", "1.0", Origin::Owner)]);
+    assert_eq!(got[1], []);
+    assert_eq!(
+        net.session(1).field(mirror, "voltage"),
+        Ok(Some(&v("12.5")))
+    );
+
+    // The owner's own put arrives, and is taken.
+    net.session(0)
+        .set_field(owner, "voltage", v("2.0"))
+        .unwrap();
+    let got = settle(&mut net);
+    assert_eq!(got[1], [incoming(mirror, "voltage", "2.0", Origin::Owner)]);
 }
 
 #[test]
-fn samples_without_a_source_are_ignored_by_mirrors() {
+fn a_mirror_applies_a_put_from_anyone() {
     let mut session = spirisynq_core::Session::new(spirisynq_core::Zid("me".into()));
     let mirror = session
         .create_mirror(
@@ -174,6 +226,8 @@ fn samples_without_a_source_are_ignored_by_mirrors() {
         alive: true,
     });
     notices(&mut session);
+    // A put from anywhere is applied, in the order it arrives: a plain zenoh client with no
+    // source, and another process's publisher.
     for source in [
         Source::Unknown,
         Source::Remote(spirisynq_core::Zid("z8".into())),
@@ -184,8 +238,11 @@ fn samples_without_a_source_are_ignored_by_mirrors() {
             sample: yaml("1.0"),
             source,
         });
+        assert_eq!(
+            notices(&mut session),
+            [incoming(mirror, "voltage", "1.0", Origin::Write)]
+        );
     }
-    assert_eq!(notices(&mut session), []);
     session.handle(spirisynq_core::Event::Sample {
         subscriber: ids[1],
         key: "robot/battery/voltage".into(),
@@ -233,13 +290,12 @@ fn a_mirror_in_the_owners_session() {
     settle(&mut net);
     net.session(0).set_field(twin, "voltage", v("4.0")).unwrap();
     let got = settle(&mut net);
-    // The owner takes the twin's write and publishes it; each mirror hears only the owner.
+    // The owner applies the twin's write without republishing it, and so does the other mirror.
     assert_eq!(
         got[0],
         [
             incoming(owner, "voltage", "4.0", Origin::Write),
-            incoming(mirror, "voltage", "4.0", Origin::Owner),
-            incoming(twin, "voltage", "4.0", Origin::Owner),
+            incoming(mirror, "voltage", "4.0", Origin::Write),
         ]
     );
 }
@@ -429,12 +485,15 @@ fn local_writes_on_mirrors() {
     assert_eq!(s.set_field_local(mirror, "voltage", v("1.0")), Ok(true));
     assert_eq!(s.set_field_local(mirror, "voltage", v("1.0")), Ok(false));
     assert_eq!(s.field(mirror, "voltage"), Ok(Some(&v("1.0"))));
+    // An owner applies a value that arrived from another process the same way: its store changes,
+    // and nothing is published, because everyone who could hear the write already has it.
+    assert_eq!(
+        net.session(0).set_field_local(owner, "voltage", v("2.0")),
+        Ok(true)
+    );
+    assert_eq!(net.session(0).field(owner, "voltage"), Ok(Some(&v("2.0"))));
     net.run();
     assert_eq!(net.trace(), [] as [&str; 0]);
-    assert_eq!(
-        net.session(0).set_field_local(owner, "voltage", v("1.0")),
-        Err(Error::NotMirror)
-    );
 }
 
 #[test]

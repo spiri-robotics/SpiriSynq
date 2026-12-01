@@ -328,6 +328,9 @@ fn the_fetch_names_the_owner() {
         [
             incoming(mirror, "voltage", "1.0", Origin::Rehydrate),
             incoming(mirror, "charging", "true", Origin::Rehydrate),
+            // Every put is applied, in the order it arrives. The owner's is marked as the
+            // owner's; a stranger's isn't.
+            incoming(mirror, "voltage", "2.6", Origin::Write),
             incoming(mirror, "voltage", "2.5", Origin::Owner),
         ]
     );

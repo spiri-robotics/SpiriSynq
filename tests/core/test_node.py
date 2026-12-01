@@ -2,6 +2,7 @@
 
 import json
 import socket
+import time
 
 import pytest
 
@@ -45,6 +46,61 @@ def test_a_mirrors_write_reaches_the_owner(network, battery):
     assert (got.object, got.data, got.origin) == (owner, 11.0, "write")
     # Ids are usable as dict keys.
     assert {owner: 1}[got.object] == 1
+
+
+def test_a_mirrors_write_reaches_the_other_mirrors_directly(network, battery):
+    a, b, c = network(3)
+    owner = a.create_owner(TOPIC, battery)
+    copy = mirror(b, TOPIC, battery)
+    other = mirror(c, TOPIC, battery)
+    b.set_field(copy, "voltage", 11.0)
+    got = incoming(c, "voltage")
+    # The other mirror takes the peer's write as it is: the owner isn't a referee for writes.
+    assert (got.object, got.data, got.origin) == (other, 11.0, "write")
+    got = incoming(a, "voltage")
+    assert (got.object, got.data, got.origin) == (owner, 11.0, "write")
+    # The owner applies it to its own copy without putting it out again.
+    assert a.set_field_local(owner, "voltage", 11.0)
+    assert a.field(owner, "voltage") == 11.0
+
+
+def test_no_write_is_put_twice_on_the_key(network, battery):
+    a, b, w = network(3)
+    owned = a.create_owner(TOPIC, battery)  # noqa: F841 - keep it: an unreferenced owner closes
+    copy = mirror(b, TOPIC, battery)
+    watch = w.watch("robot/battery/voltage")
+    # Write until three samples arrive: zenoh routes to a subscriber only once it's known, so the
+    # first writes may not reach it.
+    seen: list[bytes] = []
+    value = 0.0
+    deadline = time.monotonic() + 15.0
+    while len(seen) < 3 and time.monotonic() < deadline:
+        value += 1.0
+        b.set_field(copy, "voltage", value)
+        sample = watch.recv(0.5)
+        if sample is not None:
+            seen.append(sample.payload)
+    assert len(seen) == 3, seen
+    # Drain what's still coming: nobody puts a value out a second time, because a peer that could
+    # hear the write already has it.
+    while (sample := watch.recv(1.0)) is not None:
+        seen.append(sample.payload)
+    assert len(set(seen)) == len(seen), seen
+
+
+def test_a_mirror_takes_a_plain_put(network, battery):
+    a, b, stranger = network(3)
+    owned = a.create_owner(TOPIC, battery)  # noqa: F841 - keep it: an unreferenced owner closes
+    copy = mirror(b, TOPIC, battery)
+    # A zenoh client with no SpiriSynq in it writes the field's key. Put until the subscriber
+    # hears one: zenoh routes there only once the subscription is known.
+    got = None
+    while got is None:
+        stranger.put("robot/battery/voltage", b"9.5")
+        notice = b.next_notice(0.2)
+        if isinstance(notice, _core.Incoming) and notice.path == "voltage":
+            got = notice
+    assert (got.object, got.data, got.origin) == (copy, 9.5, "write")
 
 
 def test_mirrors_hear_when_the_owner_goes(network, battery):

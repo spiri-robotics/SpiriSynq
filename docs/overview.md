@@ -16,8 +16,9 @@ example `myhost/robot/battery`.
 **Authoritative objects and mirrors.** Exactly one process owns an object: its instance is
 *authoritative*. It answers remote method calls and serves the object's full state to newcomers.
 Every other process holds a *mirror*, which stays up to date and forwards method calls to the
-owner. Field writes go both ways: a mirror can set a field, and the owner applies it, unless the
-owner has turned off incoming writes for that field.
+owner. Field writes go both ways: any process can set a field, and every process following that
+field applies what arrives. A field can be marked read-only from the network on the authoritative
+object.
 
 **Links.** A field can hold another syncable object. On the wire that field is a link to the
 other object's topic, so each object is published once, at its own topic, however many objects
