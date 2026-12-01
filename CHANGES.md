@@ -106,6 +106,12 @@
   the type from it, typed for each language's checker. `class_from_schema` and `synq.fromSchema`
   build a type from a schema.
 
+### Tests
+
+- **`tests/core/test_generate.py`** calls `_core.generate_schemas` itself, for Python and TypeScript.
+  The extension module's coverage is measured by `tests/core`, which never imports the command line,
+  so `synq schema generate`'s entry point went unmeasured and `make rust-test` failed its 100% gate.
+
 ## v1.0.0rc1
 
 ### Features
