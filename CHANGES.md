@@ -126,6 +126,11 @@
   real zenoh network: peers applying each other's puts, one put per write, a plain Zenoh client's put
   applied by a mirror, and an owner's clamp replacing a mirror's write everywhere.
 
+- **`tests/conftest.py` puts Ctrl-C handling back.** A run started in the background (`nohup`, a
+  shell's `&`) inherits SIGINT set to ignore, and CPython keeps that instead of installing its own
+  handler. The three tests that check Ctrl-C then waited for ever: their interrupt never reached
+  the waiting thread. They pass however the suite is started now.
+
 ### Internal
 - **The release is 1.0, and what came before is 0.x.** The docs, the changelog and some code
   comments said "version 2" for this remake and "version 1" for the Python-only releases, v0.1.0

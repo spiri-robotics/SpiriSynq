@@ -6,6 +6,7 @@ the test.
 """
 
 import json
+import signal
 import time
 
 import pytest
@@ -24,6 +25,17 @@ def config(connect: str | None = None) -> dict:
     if connect is not None:
         config["connect"] = {"endpoints": [connect]}
     return config
+
+
+def pytest_configure(config: pytest.Config) -> None:
+    """Put Ctrl-C handling back when the run started with SIGINT ignored.
+
+    A background job (`nohup`, a shell's `&`) inherits SIGINT set to ignore, and CPython keeps
+    that instead of installing its own handler. The tests that check Ctrl-C behaviour then
+    wait for ever: their interrupt never reaches the waiting thread.
+    """
+    if signal.getsignal(signal.SIGINT) is signal.SIG_IGN:
+        signal.signal(signal.SIGINT, signal.default_int_handler)
 
 
 def pytest_sessionstart(session):
