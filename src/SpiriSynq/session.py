@@ -122,6 +122,27 @@ def _default_base_topic() -> str:
     return socket.gethostname()
 
 
+class _DefaultSession:
+    """What `Session.as_default()` returns: enter it to make one session the default.
+
+    Entered without a `with` block - `session.as_default().__enter__()`, as a process that sets
+    its session once at start-up writes it - the session stays the default. A generator-based
+    context manager runs its `finally` clause as soon as nothing holds the object, and undoes what
+    the caller asked for: objects then use an implicitly opened session, on that host's name.
+    """
+
+    def __init__(self, session: Session):
+        self.session = session
+        self.token: Any = None
+
+    def __enter__(self) -> Session:
+        self.token = current_session.set(self.session)
+        return self.session
+
+    def __exit__(self, *_: object) -> None:
+        current_session.reset(self.token)
+
+
 class Session:
     """A connection to the zenoh network.
 
@@ -178,14 +199,9 @@ class Session:
         """This session's zenoh id."""
         return self.node.zid
 
-    @contextlib.contextmanager
-    def as_default(self):
+    def as_default(self) -> _DefaultSession:
         """Make this the session objects use when they aren't given one, inside the block."""
-        token = current_session.set(self)
-        try:
-            yield self
-        finally:
-            current_session.reset(token)
+        return _DefaultSession(self)
 
     def resolve_topic(self, topic: str) -> str:
         """`topic` with a leading `.` chunk replaced by the base topic, checked.

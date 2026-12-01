@@ -69,6 +69,13 @@
   `@` is refused, and so is a method whose key is an on-demand field's. `guard=False`
   (`x-unguarded: true`) drops the `@` from a method that's safe to run from any query, such as a
   health check: every wildcard that matches its key reaches it, `**` included.
+- **`session.as_default().__enter__()` didn't stick**: nothing held the context manager, so Python
+  collected it and its `finally` clause put the old default back. A program that sets its session
+  once at start-up, without a `with` block, then made objects use an implicitly opened session on
+  the host's name instead of the `base_topic=` it asked for. `as_default()` now returns a plain
+  object: entered without a block it leaves the session the default, and `with` still restores
+  what was there before.
+
 
 ### Improvements
 

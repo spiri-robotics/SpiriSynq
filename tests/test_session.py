@@ -69,6 +69,15 @@ def test_as_default(open_session):
     assert current_session.get() is not mine
 
 
+def test_as_default_entered_without_a_block(open_session):
+    """`as_default().__enter__()` with nothing holding the context manager still sticks."""
+    mine = open_session("mine")
+    mine.as_default().__enter__()
+    assert current_session.get() is mine
+    made = Counter("c", synq_authoritive=True)
+    assert made.synq_absolute_path == "mine/c"
+
+
 def test_base_topic_comes_from_the_environment(monkeypatch):
     monkeypatch.setenv("SPIRI_SYNQ_BASE_TOPIC", "drone7")
     assert _default_base_topic() == "drone7"
