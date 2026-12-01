@@ -9,6 +9,9 @@ use crate::names::{check_chunk, is_identifier};
 /// Placeholder names and their decoded values, in template order.
 pub type Args = Vec<(String, String)>;
 
+/// What a method's wire key starts with. See [`KeyTemplate`].
+pub const METHOD_MARK: &str = "@";
+
 /// One chunk of a [`KeyTemplate`].
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub enum Chunk {
@@ -22,6 +25,13 @@ pub enum Chunk {
 
 /// A remote method's key, relative to the object's topic: `read/data/{path:**}`.
 ///
+/// On the wire, the first chunk starts with `@` (`@read/data/logs`): zenoh's wildcards never
+/// match such a chunk, so a query reaches a method only when it writes the method's key out
+/// (`**/@read/data/logs`), never through `**` or `robot/**`. [`key_expr`](Self::key_expr),
+/// [`fill`](Self::fill) and [`matches`](Self::matches) work with wire keys; the template itself,
+/// as parsed and displayed, leaves the `@` out. The first chunk is always a literal. A method
+/// with `x-unguarded` has no `@`: see [`unguarded`](Self::unguarded).
+///
 /// Placeholder values are percent-encoded in keys, so that they can't act as zenoh wildcards:
 /// `%` `*` `$` `?` `#` become `%25` `%2A` `%24` `%3F` `%23`, and in a `{name}` value `/`
 /// becomes `%2F` (a `{name:**}` value's `/`s separate its chunks). Decoding accepts exactly
@@ -30,6 +40,7 @@ pub enum Chunk {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct KeyTemplate {
     chunks: Vec<Chunk>,
+    guarded: bool,
 }
 
 impl KeyTemplate {
@@ -51,14 +62,36 @@ impl KeyTemplate {
             }
             chunks.push(chunk);
         }
-        Ok(KeyTemplate { chunks })
+        Ok(KeyTemplate {
+            chunks,
+            guarded: true,
+        })
     }
 
     /// A template of one literal chunk, already checked.
     pub(crate) fn literal(name: &str) -> Self {
         KeyTemplate {
             chunks: vec![Chunk::Literal(name.to_owned())],
+            guarded: true,
         }
+    }
+
+    /// The same template without the `@`: its wire keys are its chunks alone, so wildcards
+    /// reach it as they reach any key.
+    pub fn unguarded(self) -> Self {
+        KeyTemplate {
+            guarded: false,
+            ..self
+        }
+    }
+
+    /// Whether its wire keys start with `@`.
+    pub fn guarded(&self) -> bool {
+        self.guarded
+    }
+
+    fn mark(&self) -> &'static str {
+        if self.guarded { METHOD_MARK } else { "" }
     }
 
     pub fn chunks(&self) -> &[Chunk] {
@@ -74,7 +107,7 @@ impl KeyTemplate {
     }
 
     /// The zenoh key expression an owner's queryable declares, relative to the topic:
-    /// placeholders become `*` and `**`.
+    /// placeholders become `*` and `**`, after the leading `@`.
     pub fn key_expr(&self) -> String {
         let parts: Vec<&str> = self
             .chunks
@@ -85,7 +118,7 @@ impl KeyTemplate {
                 Chunk::Rest(_) => "**",
             })
             .collect();
-        parts.join("/")
+        format!("{}{}", self.mark(), parts.join("/"))
     }
 
     /// The key for a call, relative to the topic, with each placeholder's value from `args`.
@@ -115,13 +148,14 @@ impl KeyTemplate {
                 }
             }
         }
-        Ok(parts.join("/"))
+        Ok(format!("{}{}", self.mark(), parts.join("/")))
     }
 
     /// Match an incoming key, relative to the topic. `None` if the key doesn't have the
     /// template's shape; otherwise each placeholder's decoded value, or why a value couldn't be
     /// decoded.
     pub fn matches(&self, key: &str) -> Option<Result<Args, KeyError>> {
+        let key = key.strip_prefix(self.mark())?;
         let parts: Vec<&str> = if key.is_empty() {
             Vec::new()
         } else {

@@ -160,7 +160,14 @@ def _is_query(hint) -> bool:
 
 
 class RemoteMethod:
-    """A method that runs on the object's owner. See the module docs."""
+    """A method that runs on the object's owner. See the module docs.
+
+    `guard` (on by default) starts its key with `@`, `<topic>/@<key>`, which zenoh's wildcards
+    never match, so only a call that names the method reaches it (`**/@arm`, not `**`). With
+    `guard=False` the key is `<topic>/<key>`, and every query that matches it reaches the method,
+    `**` included; a wildcard can't fill a placeholder, so a key template's part is still written
+    out. The schema records it as `x-unguarded: true`.
+    """
 
     def __init__(
         self,
@@ -170,6 +177,7 @@ class RemoteMethod:
         timeout: float | None = None,
         raw: bool = False,
         generator: bool | None = None,
+        guard: bool = True,
     ):
         functools.update_wrapper(self, func)  # first: it copies the function's __dict__
         self.func = func
@@ -177,6 +185,7 @@ class RemoteMethod:
         self.key = key
         self.timeout = timeout
         self.raw = raw
+        self.guard = guard
         self.before_call_func: Callable | None = None
         self.after_call_func: Callable | None = None
         if raw:
@@ -606,13 +615,19 @@ async def _local_await(func, obj, args, kwargs):
 
 
 def remote_method(
-    func: Callable | None = None, *, key: str | None = None, timeout: float | None = None
+    func: Callable | None = None,
+    *,
+    key: str | None = None,
+    timeout: float | None = None,
+    guard: bool = True,
 ):
     """Make a method run on the object's owner. `@remote_method` or `@remote_method(key=...,
-    timeout=...)`."""
+    timeout=..., guard=...)`. Its key is `<topic>/@<key>`, which no wildcard matches, so only a
+    call that names it reaches it; with `guard=False` it's `<topic>/<key>`, and wildcards such as
+    `**` reach it too."""
     if func is not None:
         return RemoteMethod(func)
-    return lambda f: RemoteMethod(f, key=key, timeout=timeout)
+    return lambda f: RemoteMethod(f, key=key, timeout=timeout, guard=guard)
 
 
 def remote_method_raw(
@@ -621,9 +636,13 @@ def remote_method_raw(
     key: str | None = None,
     timeout: float | None = None,
     generator: bool = False,
+    guard: bool = True,
 ):
     """A remote method that gets the raw `Query` and yields its `Reply`s itself. With
-    `generator=True`, callers get a stream of values, not one."""
+    `generator=True`, callers get a stream of values, not one. `guard` is as for
+    `remote_method`."""
     if func is not None:
         return RemoteMethod(func, raw=True)
-    return lambda f: RemoteMethod(f, key=key, timeout=timeout, raw=True, generator=generator)
+    return lambda f: RemoteMethod(
+        f, key=key, timeout=timeout, raw=True, generator=generator, guard=guard
+    )

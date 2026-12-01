@@ -425,7 +425,7 @@ def topic_rpc(
 def topic_call(
     topic: str = typer.Argument(
         ...,
-        help="The method's key: the object's topic, then the method (my/robot/move_to)",
+        help="The method's key: the object's topic, then @ and the method (my/robot/@move_to)",
         autocompletion=completion.complete_method,
     ),
     kwargs: list[str] = typer.Argument(
@@ -439,7 +439,7 @@ def topic_call(
 
     A generator's values come one document each.
 
-        synq topic call my/robot/move_to x=1.0 y=2.0
+        synq topic call my/robot/@move_to x=1.0 y=2.0
     """
     args = {}
     for kv in kwargs or []:
@@ -468,7 +468,11 @@ def topic_call(
         if answered:
             fail(f"{key}: the call was cut short", 2)
     if not answered:
-        fail("no reply: nothing serves that method, or it didn't answer in time", 2)
+        hint = ""
+        if "@" not in key:
+            topic_part, _, method = key.rpartition("/")
+            hint = f"; a method's key starts with @, as in {topic_part}/@{method}"
+        fail(f"no reply: nothing serves that method, or it didn't answer in time{hint}", 2)
     console_err.print("[dim]done[/dim]")
 
 

@@ -40,6 +40,10 @@ class Battery(SyncableObject):
         self.limit = max(50, min(percent, 100))
         return self.limit
 
+    @remote_method(guard=False)
+    def ping(self) -> str:
+        return "pong"
+
     @remote_method()
     def count_down(self, start: int = 3) -> Iterator[int]:
         yield from range(start, -1, -1)
@@ -223,6 +227,28 @@ def test_errors_reach_the_caller(pair):
 
     with pytest.raises(RuntimeError, match="expected one result, got 0"):
         asyncio.run(nothing())
+
+
+def test_a_wildcard_call_must_name_the_method(pair, other):
+    """`**/@set_limit` reaches every `set_limit`; `**` or `host/**` calls nothing."""
+
+    def keys(key, **kwargs):
+        return [r.key for r in other.node.get(key, timeout=2.0, **kwargs)]
+
+    for key in ("**", "host/**", "host/battery/**", "host/battery/*", "**/set_limit"):
+        assert "host/battery/@set_limit" not in keys(key, payload=b"percent: 60"), key
+    assert pair[0].limit == 100
+    assert "host/battery/@set_limit" in keys("*/battery/@set_limit", payload=b"percent: 70")
+    assert pair[0].limit == 70
+
+
+def test_an_unguarded_method_answers_every_wildcard(pair, other):
+    battery, mirror = pair
+    assert mirror.ping() == "pong"
+    for key in ("**", "host/**", "host/battery/*", "**/ping", "host/battery/ping"):
+        replies = [r for r in other.node.get(key, timeout=2.0) if r.key == "host/battery/ping"]
+        assert [r.payload for r in replies] == [b"pong\n", b""], key
+    assert list(other.node.get("host/battery/@ping", timeout=0.5)) == []
 
 
 def test_key_templates_put_arguments_in_the_key(pair):

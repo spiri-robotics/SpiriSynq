@@ -91,10 +91,12 @@ fn what_an_owner_declares() {
             "queryable robot/battery/sr_object_schema",
             "queryable robot/battery/sr_type_schema/pypi:spiri-robot:spirirobot.Battery",
             "queryable robot/battery/sr_type_schema/uuid:6f1c2a9e-4b7d-4e2a-9c1f-3d8b5e0a7c42",
-            "queryable robot/battery/set_limit",
-            "queryable robot/battery/count",
-            "queryable robot/battery/read/*/**",
-            "queryable robot/battery/snapshot",
+            "queryable robot/battery/@set_limit",
+            "queryable robot/battery/@count",
+            "queryable robot/battery/@read/*/**",
+            "queryable robot/battery/@snapshot",
+            "queryable robot/battery/ping",
+            "queryable robot/battery/logs/*",
             "token robot/battery/sr_alive/me",
         ]
     );
@@ -132,8 +134,8 @@ fn type_mounts_answer_on_their_own_keys() {
 fn keys_with_escapes_spirisynq_doesnt_write() {
     let mut o = Owner::new();
     let sent = o.query(
-        "queryable robot/battery/read/*/**",
-        "robot/battery/read/al/%41",
+        "queryable robot/battery/@read/*/**",
+        "robot/battery/@read/al/%41",
     );
     assert_eq!(
         sent,
@@ -162,8 +164,8 @@ fn late_events_for_a_closed_object() {
     o.session.close(o.object).unwrap();
     commands(&mut o.session);
     let sent = o.query(
-        "queryable robot/battery/set_limit",
-        "robot/battery/set_limit",
+        "queryable robot/battery/@set_limit",
+        "robot/battery/@set_limit",
     );
     assert_eq!(sent, [Command::Finish { query: QueryId(7) }]);
     let s = &mut o.session;
@@ -261,34 +263,54 @@ fn a_query_reaches_the_member_it_ends_with() {
     let calls = [
         // Wildcards stand for the topic part; the member's own key is written out.
         (
-            "robot/battery/set_limit",
-            "**/set_limit",
-            "set_limit robot/battery/set_limit",
+            "robot/battery/@set_limit",
+            "**/@set_limit",
+            "set_limit robot/battery/@set_limit",
         ),
         (
-            "robot/battery/set_limit",
-            "*/battery/set_limit",
-            "set_limit robot/battery/set_limit",
+            "robot/battery/@set_limit",
+            "*/battery/@set_limit",
+            "set_limit robot/battery/@set_limit",
         ),
         (
-            "robot/battery/set_limit",
-            "r$*/b$*t$*y/set_limit",
-            "set_limit robot/battery/set_limit",
+            "robot/battery/@set_limit",
+            "r$*/b$*t$*y/@set_limit",
+            "set_limit robot/battery/@set_limit",
         ),
         (
-            "robot/battery/set_limit",
-            "ro$*/battery/set_limit",
-            "set_limit robot/battery/set_limit",
+            "robot/battery/@set_limit",
+            "ro$*/battery/@set_limit",
+            "set_limit robot/battery/@set_limit",
         ),
         (
-            "robot/battery/read/*/**",
-            "**/read/al/logs/today",
-            "read robot/battery/read/al/logs/today",
+            "robot/battery/@read/*/**",
+            "**/@read/al/logs/today",
+            "read robot/battery/@read/al/logs/today",
         ),
         (
             "robot/battery/sr_metadata",
             "**/sr_metadata",
             "robot/battery/sr_metadata",
+        ),
+        // An unguarded method's key is a key like any other: every wildcard that matches it.
+        ("robot/battery/ping", "**", "ping robot/battery/ping"),
+        ("robot/battery/ping", "robot/**", "ping robot/battery/ping"),
+        (
+            "robot/battery/ping",
+            "robot/battery/*",
+            "ping robot/battery/ping",
+        ),
+        ("robot/battery/ping", "**/ping", "ping robot/battery/ping"),
+        (
+            "robot/battery/ping",
+            "robot/battery/ping",
+            "ping robot/battery/ping",
+        ),
+        // ... but a wildcard can't fill a placeholder: that part is written out.
+        (
+            "robot/battery/logs/*",
+            "**/logs/today",
+            "logs robot/battery/logs/today",
         ),
         (
             "robot/battery/sr_rehydrate",
@@ -302,21 +324,34 @@ fn a_query_reaches_the_member_it_ends_with() {
     }
     let quiet = [
         // Nothing names a member.
-        ("robot/battery/set_limit", "**"),
+        ("robot/battery/@set_limit", "**"),
+        ("robot/battery/@set_limit", "robot/**"),
+        ("robot/battery/@set_limit", "robot/battery/*"),
         ("robot/battery/sr_metadata", "robot/**"),
         (
             "robot/battery/sr_type_schema/uuid:6f1c2a9e-4b7d-4e2a-9c1f-3d8b5e0a7c42",
             "**/sr_type_schema/*",
         ),
+        ("robot/battery/logs/*", "**"),
+        ("robot/battery/logs/*", "robot/battery/logs/*"),
+        ("robot/battery/ping", "**/@ping"),
+        ("robot/battery/ping", "robot/x/**"),
+        // A method's key starts with `@`: no wildcard stands for that chunk.
+        ("robot/battery/@set_limit", "**/set_limit"),
+        ("robot/battery/@set_limit", "robot/battery/set_limit"),
+        ("robot/battery/@set_limit", "robot/battery/$*set_limit"),
+        ("robot/battery/@read/*/**", "**/read/al/logs/today"),
+        ("robot/battery/@read/*/**", "robot/battery/**"),
         // `read`'s part of the key isn't written out: not a call to `read`.
-        ("robot/battery/read/*/**", "**/set_limit"),
-        ("robot/battery/read/*/**", "**/al/logs"),
+        ("robot/battery/@read/*/**", "**/@set_limit"),
+        ("robot/battery/@read/*/**", "**/al/logs"),
+        ("robot/battery/@read/*/**", "**/@read/**"),
         // The object's own key doesn't match.
-        ("robot/battery/set_limit", "x$*/battery/set_limit"),
-        ("robot/battery/set_limit", "r$*z$*y/battery/set_limit"),
-        ("robot/battery/set_limit", "robot$*x/battery/set_limit"),
-        ("robot/battery/set_limit", "robot/battery/extra/set_limit"),
-        ("robot/battery/set_limit", "robot/set_limit"),
+        ("robot/battery/@set_limit", "x$*/battery/@set_limit"),
+        ("robot/battery/@set_limit", "r$*z$*y/battery/@set_limit"),
+        ("robot/battery/@set_limit", "robot$*x/battery/@set_limit"),
+        ("robot/battery/@set_limit", "robot/battery/extra/@set_limit"),
+        ("robot/battery/@set_limit", "robot/@set_limit"),
     ];
     for (queryable, query) in quiet {
         assert_eq!(answer(&mut o, queryable, query), None, "{query}");

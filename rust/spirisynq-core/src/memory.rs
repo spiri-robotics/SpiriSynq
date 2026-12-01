@@ -10,10 +10,12 @@
 use std::collections::{HashMap, VecDeque};
 
 use crate::Session;
+use crate::keyexpr::verbatim;
 use crate::transport::{Command, EntityId, Event, QueryId, RequestId, Source, Zid};
 use crate::wire::YAML;
 
-/// Whether two key expressions made of plain chunks, `*` and `**` have a key in common.
+/// Whether two key expressions made of plain chunks, `*` and `**` have a key in common. As in
+/// zenoh, a chunk starting with `@` meets only the same chunk: no wildcard stands for it.
 pub fn intersects(a: &str, b: &str) -> bool {
     let a: Vec<&str> = a.split('/').collect();
     let b: Vec<&str> = b.split('/').collect();
@@ -24,13 +26,22 @@ fn chunks_intersect(a: &[&str], b: &[&str]) -> bool {
     match (a.split_first(), b.split_first()) {
         (None, None) => true,
         (Some((&"**", rest)), _) => {
-            chunks_intersect(rest, b) || (!b.is_empty() && chunks_intersect(a, &b[1..]))
+            chunks_intersect(rest, b)
+                || b.first()
+                    .is_some_and(|y| !verbatim(y) && chunks_intersect(a, &b[1..]))
         }
         (_, Some((&"**", rest))) => {
-            chunks_intersect(a, rest) || (!a.is_empty() && chunks_intersect(&a[1..], b))
+            chunks_intersect(a, rest)
+                || a.first()
+                    .is_some_and(|x| !verbatim(x) && chunks_intersect(&a[1..], b))
         }
         (Some((x, a_rest)), Some((y, b_rest))) => {
-            (x == y || *x == "*" || *y == "*") && chunks_intersect(a_rest, b_rest)
+            let one = if verbatim(x) || verbatim(y) {
+                x == y
+            } else {
+                x == y || *x == "*" || *y == "*"
+            };
+            one && chunks_intersect(a_rest, b_rest)
         }
         _ => false,
     }

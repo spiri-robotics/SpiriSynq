@@ -11,7 +11,12 @@ pub(crate) fn includes(pattern: &str, key: &str) -> bool {
 fn chunks(pattern: &[&str], key: &[&str]) -> bool {
     match pattern.split_first() {
         None => key.is_empty(),
-        Some((&"**", rest)) => chunks(rest, key) || (!key.is_empty() && chunks(pattern, &key[1..])),
+        Some((&"**", rest)) => {
+            chunks(rest, key)
+                || key
+                    .split_first()
+                    .is_some_and(|(k, _)| !verbatim(k) && chunks(pattern, &key[1..]))
+        }
         Some((first, rest)) => key
             .split_first()
             .is_some_and(|(k, key)| chunk(first, k) && chunks(rest, key)),
@@ -20,6 +25,9 @@ fn chunks(pattern: &[&str], key: &[&str]) -> bool {
 
 /// Whether one chunk of a pattern matches one chunk of a key.
 fn chunk(pattern: &str, key: &str) -> bool {
+    if verbatim(key) || verbatim(pattern) {
+        return pattern == key;
+    }
     if pattern == "*" {
         return true;
     }
@@ -33,4 +41,10 @@ fn chunk(pattern: &str, key: &str) -> bool {
         rest = &rest[at + part.len()..];
     }
     rest.ends_with(last)
+}
+
+/// A chunk that starts with `@`, which only the same chunk written out matches: zenoh's wildcards
+/// never do.
+pub(crate) fn verbatim(chunk: &str) -> bool {
+    chunk.starts_with('@')
 }

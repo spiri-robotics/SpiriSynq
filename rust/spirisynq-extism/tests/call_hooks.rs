@@ -288,7 +288,7 @@ fn before_call_can_send_the_call_as_it_is() {
             .run_call(&mut host, mirror, "write", args, CallOptions::default())
             .unwrap();
         let call = the_call(&mut net);
-        assert_eq!(call.key, "robot/battery/write/logs/today.txt", "{loader}");
+        assert_eq!(call.key, "robot/battery/@write/logs/today.txt", "{loader}");
         assert_eq!(call.parameters, "v=2", "{loader}");
         assert_eq!(
             call.payload,

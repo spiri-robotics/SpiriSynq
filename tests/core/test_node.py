@@ -131,7 +131,7 @@ def test_a_call_gets_every_reply_then_ends(network, battery):
     call = wait_for(a, _core.Call)
     assert (call.method, call.key, call.args, call.parameters) == (
         "set_limit",
-        "robot/battery/set_limit",
+        "robot/battery/@set_limit",
         {"percent": 40},
         "x=1",
     )
@@ -174,7 +174,7 @@ def test_raw_calls_and_replies_pass_through(network, battery):
     request = b.call_raw(copy, "read", {"path": "logs/today"}, sent, raw_replies=True)
     call = wait_for(a, _core.Call)
     assert (call.key, call.key_args, call.payload) == (
-        "robot/battery/read/logs/today",
+        "robot/battery/@read/logs/today",
         {"path": "logs/today"},
         sent,
     )

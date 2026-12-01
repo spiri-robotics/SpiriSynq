@@ -306,7 +306,7 @@ fn a_before_call_can_send_the_call_as_it_is() {
     write(&mut net, &mut pack, "logs/today.txt", "v=2").unwrap();
     let call = the_call(&mut net);
     // The key still comes from the template, with the before_call's `path`.
-    assert_eq!(call.key, "robot/log/write/data/logs/today.txt");
+    assert_eq!(call.key, "robot/log/@write/data/logs/today.txt");
     assert_eq!(call.parameters, "v=2");
     let payload = call.payload.expect("a raw method gets the payload");
     assert_eq!(payload.encoding, "application/zlib");

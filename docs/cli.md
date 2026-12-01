@@ -84,13 +84,15 @@ synq topic put ./drone < flight.yaml
 under `--prefix` if given.
 
 `synq topic call KEY [NAME=VALUE ...]` calls a method. KEY is the method's key: the object's
-topic, then the method's name, or its key template filled in. Each value is read as YAML, or
+topic, then `@` and the method's name, or `@` and its key template filled in. KEY may have
+wildcards in the topic part (`'**/@set_limit'` calls every `set_limit`), but no wildcard stands for
+the `@` chunk. Each value is read as YAML, or
 taken as text if it isn't YAML. A generator's values print one document each.
 
 ```bash
-synq topic call ./drone/battery/set_limit percent=80
-synq topic call ./drone/camera/read/config/exposure
-synq topic call ./drone/log/tail lines=20 --timeout 30
+synq topic call ./drone/battery/@set_limit percent=80
+synq topic call ./drone/camera/@read/config/exposure
+synq topic call ./drone/log/@tail lines=20 --timeout 30
 ```
 
 A method that raises exits with 1, printing the error's type and message. Exit status 2 means

@@ -7,7 +7,7 @@ use spirisynq_yaml::Value;
 use crate::names::check_chunk;
 use crate::read::{Map, child, entries, flag, get, list, map, string, type_id};
 use crate::template::Args;
-use crate::{Chunk, Error, ErrorKind, KeyError, KeyTemplate, TypeId, WasmEntry};
+use crate::{Chunk, Error, ErrorKind, KeyError, KeyTemplate, METHOD_MARK, TypeId, WasmEntry};
 
 /// The JSON Schema dialect every type schema declares in `$schema`.
 pub const DIALECT: &str = "https://json-schema.org/draft/2020-12/schema";
@@ -107,11 +107,21 @@ impl TypeSchema {
             for (name, entry) in entries(v, "/x-remote-methods")? {
                 let at = child("/x-remote-methods", name);
                 let method = read_method(name, entry, &at)?;
-                members.push(Member {
-                    what: format!("remote method `{name}`"),
-                    at,
-                    chunks: method.key.chunks().to_vec(),
-                });
+                let what = format!("remote method `{name}`");
+                let chunks = method.key.chunks().to_vec();
+                // Its key on the wire, with the `@`, as an on-demand field's could be too.
+                let mut wire = chunks.clone();
+                if let Some(Chunk::Literal(first)) = wire.first_mut()
+                    && method.key.guarded()
+                {
+                    first.insert_str(0, METHOD_MARK);
+                    members.push(Member {
+                        what: what.clone(),
+                        at: at.clone(),
+                        chunks: wire,
+                    });
+                }
+                members.push(Member { what, at, chunks });
                 methods.push(method);
             }
         }
@@ -415,6 +425,17 @@ fn read_method(name: &str, entry: &Value, at: &str) -> Result<RemoteMethod, Erro
         None => KeyTemplate::literal(name),
         Some(v) => KeyTemplate::parse(string(v, &key_at)?)
             .map_err(|reason| Error::new(&key_at, ErrorKind::Template(reason)))?,
+    };
+    if let Some(Chunk::Literal(first)) = key.chunks().first()
+        && first.starts_with(METHOD_MARK)
+    {
+        let reason = format!("`{first}`: the `{METHOD_MARK}` on the wire is added, not written");
+        return Err(Error::new(&key_at, ErrorKind::Template(reason)));
+    }
+    let key = if flag(m, "x-unguarded", at, false)? {
+        key.unguarded()
+    } else {
+        key
     };
     let empty = || Value::Map(Vec::new());
     let parameters = get(m, "parameters").cloned().unwrap_or_else(empty);

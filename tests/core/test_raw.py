@@ -89,7 +89,7 @@ def test_error_replies(network):
     obj = owner.create_owner("raw/battery", _core.Schema(BATTERY))
     reachable(caller, "raw/battery")
     # A call: its arguments are the payload. The owner answers with an error.
-    replies = caller.get("raw/battery/set_limit", payload=b"{percent: 5}", timeout=5)
+    replies = caller.get("raw/battery/@set_limit", payload=b"{percent: 5}", timeout=5)
     call = wait_for(owner, _core.Call)
     assert call.args == {"percent": 5}
     owner.reply_error(call.query, "ValueError", "too low")
@@ -178,5 +178,5 @@ def test_a_call_nobody_answers_ends_at_the_timeout(network):
     owner, caller = network(2)
     obj = owner.create_owner("raw/battery", _core.Schema(BATTERY))
     reachable(caller, "raw/battery")
-    assert list(caller.get("raw/battery/set_limit", payload=b"{percent: 5}", timeout=0.3)) == []
+    assert list(caller.get("raw/battery/@set_limit", payload=b"{percent: 5}", timeout=0.3)) == []
     _ = obj

@@ -56,7 +56,7 @@ fn key_arguments_travel_in_the_key() {
         .with(|s| s.call(mirror, "read", args, CallOptions::default()))
         .unwrap();
     let call = call(&nodes[0]);
-    assert_eq!(call.key, "robot/battery/read/logs/today");
+    assert_eq!(call.key, "robot/battery/@read/logs/today");
     assert_eq!(
         call.key_args,
         vec![("path".to_string(), "logs/today".to_string())]

@@ -31,5 +31,5 @@ pub use error::{Error, ErrorKind, KeyError};
 pub use id::TypeId;
 pub use names::check_topic;
 pub use schema::{DIALECT, FORMAT_VERSION, Field, RemoteMethod, TypeSchema};
-pub use template::{Args, Chunk, KeyTemplate};
+pub use template::{Args, Chunk, KeyTemplate, METHOD_MARK};
 pub use wasm::{Loader, Role, Source, WasmEntry};

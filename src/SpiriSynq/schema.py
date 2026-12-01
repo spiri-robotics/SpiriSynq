@@ -234,6 +234,8 @@ class _Builder:
         entry["returns"] = self.returns(method)
         if method.is_generator:
             entry["x-generator"] = True
+        if not method.guard:
+            entry["x-unguarded"] = True
         return entry
 
     def returns(self, method) -> dict:

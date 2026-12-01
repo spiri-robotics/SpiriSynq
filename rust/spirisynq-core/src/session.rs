@@ -1375,7 +1375,18 @@ impl Session {
             }
             _ => false,
         };
-        let Some(rel) = member(&key, &obj.topic, accepts) else {
+        // An unguarded method without placeholders answers every query its key matches, `**`
+        // included: there's nothing a wildcard could leave out.
+        let open = match &route {
+            Route::Method(name) => obj.schema.method(name).and_then(|m| {
+                let rel = m.key.key_expr();
+                let whole = !m.key.guarded() && m.key.placeholders().next().is_none();
+                (whole && keyexpr::includes(&key, &wire::key(&obj.topic, &rel))).then_some(rel)
+            }),
+            _ => None,
+        };
+        let rel = open.or_else(|| member(&key, &obj.topic, accepts).map(str::to_owned));
+        let Some(rel) = rel else {
             // `**`, `robot/**` or a query for another member: nothing this queryable answers.
             self.commands.push_back(Command::Finish { query });
             return;
@@ -1459,10 +1470,7 @@ impl Session {
                 }
                 Err(e) => self.end_with_error(query, "RuntimeError", &format!("schema: {e}")),
             },
-            _ => {
-                let rel = rel.to_owned();
-                self.on_call(object, query, &rel, parameters, payload);
-            }
+            _ => self.on_call(object, query, &rel, parameters, payload),
         }
     }
 

@@ -65,9 +65,9 @@ class CompletionRobot(SyncableObject):
 
         Gently."""
 
-    @remote_method()
-    def ping(self) -> str:
-        return "pong"
+    @remote_method(guard=False)
+    def ping(self, loud: bool = False) -> str:
+        return "PONG" if loud else "pong"
 
 
 TOPICS = {
@@ -161,10 +161,10 @@ def test_method_completes_below_an_objects_topic(fake):
     assert values(completion.complete_method("host/")) == ["host/robot/"]
     assert completion.complete_method("host/robot/") == [
         "host/robot/arm/",
-        ("host/robot/move", "Move the robot."),
+        ("host/robot/@move", "Move the robot."),
         ("host/robot/ping", ""),
     ]
-    assert values(completion.complete_method("./robot/m")) == ["./robot/move"]
+    assert values(completion.complete_method("./robot/@m")) == ["./robot/@move"]
 
 
 def test_type_names():
@@ -195,31 +195,34 @@ def arguments(line: str) -> list:
 
 
 def test_arguments_offer_each_parameter_with_its_type(fake):
-    assert arguments("host/robot/move ") == [
+    assert arguments("host/robot/@move ") == [
         ("gait=", "walk | trot (required)"),
         ("gear=", "1 | 2 | r (required)"),
         ("fly=", "boolean"),
         ("height=", "number | null"),
         ("leg=", "Leg | null"),
     ]
-    assert values(arguments("host/robot/move gait=walk fly=true ")) == ["gear=", "height=", "leg="]
-    assert values(arguments("host/robot/move h")) == ["height="]
+    assert values(arguments("host/robot/@move gait=walk fly=true ")) == ["gear=", "height=", "leg="]
+    assert values(arguments("host/robot/@move h")) == ["height="]
 
 
 def test_argument_values_follow_the_type_hints(fake):
-    assert arguments("host/robot/move gait=") == ["gait=walk", "gait=trot"]
-    assert arguments("host/robot/move gear=") == ["gear=1", "gear=2", "gear=r"]
-    assert arguments("host/robot/move fly=") == ["fly=true", "fly=false"]
-    assert arguments("host/robot/move height=") == ["height=null", "height=1.5"]
-    assert arguments("host/robot/move leg=") == ["leg=null"]
-    assert arguments("host/robot/move gait=t") == ["gait=trot"]
-    assert arguments("./robot/move gait=w") == ["gait=walk"]
+    assert arguments("host/robot/@move gait=") == ["gait=walk", "gait=trot"]
+    assert arguments("host/robot/@move gear=") == ["gear=1", "gear=2", "gear=r"]
+    assert arguments("host/robot/@move fly=") == ["fly=true", "fly=false"]
+    assert arguments("host/robot/@move height=") == ["height=null", "height=1.5"]
+    assert arguments("host/robot/@move leg=") == ["leg=null"]
+    assert arguments("host/robot/@move gait=t") == ["gait=trot"]
+    assert arguments("./robot/@move gait=w") == ["gait=walk"]
 
 
 def test_arguments_for_an_unknown_method_or_parameter(fake):
     assert arguments("host/robot/nothing ") == []
-    assert arguments("other/thing/move ") == []
-    assert arguments("host/robot/move nothing=") == []
+    assert arguments("other/thing/@move ") == []
+    assert arguments("host/robot/move ") == []  # not a method's key: no `@`
+    assert values(arguments("host/robot/ping ")) == ["loud="]  # unguarded: no `@`
+    assert arguments("host/robot/@ping ") == []
+    assert arguments("host/robot/@move nothing=") == []
 
 
 def test_fallback_offers_no_methods(cache):
@@ -243,15 +246,15 @@ def test_bash_completes_commands_topics_and_tags(fake, started):
     assert bash("synq to", "to") == ["topic"]
     assert bash("synq topic watch ho", "ho") == ["host/"]
     assert bash("synq topic list --type C", "C") == ["CompletionRobot"]
-    assert bash("synq topic call host/robot/m", "host/robot/m") == ["host/robot/move"]
+    assert bash("synq topic call host/robot/@m", "host/robot/@m") == ["host/robot/@move"]
     assert not started  # the server itself answers these
 
 
 def test_bash_answers_relative_to_its_word_after_an_equals(fake):
     # bash splits "gait=w" into "gait" "=" "w", and replaces only the "w".
-    assert bash("synq topic call host/robot/move gait=w", "w") == ["walk"]
-    assert bash("synq topic call host/robot/move gait=", "=") == ["=walk", "=trot"]
-    assert bash("synq topic call host/robot/move ga", "ga") == ["gait="]
+    assert bash("synq topic call host/robot/@move gait=w", "w") == ["walk"]
+    assert bash("synq topic call host/robot/@move gait=", "=") == ["=walk", "=trot"]
+    assert bash("synq topic call host/robot/@move ga", "ga") == ["gait="]
 
 
 def test_bash_fallback_reads_the_environment_and_starts_the_server(cache, monkeypatch, started):
@@ -274,16 +277,16 @@ def test_zsh_adds_no_space_after_a_slash_or_an_equals(fake):
         == "compadd -p host/ -S '' -- robot/; compadd -p host/ -- robot"
     )
     assert (
-        zsh("synq topic call host/robot/move fl")
+        zsh("synq topic call host/robot/@move fl")
         == "local -a described=(fly=:boolean); _describe -t values '' described -p '' -S ''"
     )
-    assert zsh("synq topic call host/robot/move gait=").startswith("_arguments")
+    assert zsh("synq topic call host/robot/@move gait=").startswith("_arguments")
 
 
 def test_zsh_shows_method_descriptions(fake):
     assert zsh("synq topic call host/robot/") == (
         "compadd -p host/robot/ -S '' -- arm/; "
-        "local -a described=('move:Move the robot.' ping); "
+        "local -a described=('@move:Move the robot.' ping); "
         "_describe -t values '' described -p host/robot/"
     )
 
@@ -478,10 +481,10 @@ def test_server_answers_both_sockets(server, robot):
             server.request("bash", f"synq topic schema {topic}", topic, tcp=True) == f"{topic}\n"
         )
     )
-    line = f"synq topic call {topic}/move gait="
+    line = f"synq topic call {topic}/@move gait="
     assert eventually(lambda: server.request("bash", line, "=", tcp=True)) == "=walk\n=trot\n"
     assert (
-        server.request("zsh", f"synq topic call {topic}/move fl")
+        server.request("zsh", f"synq topic call {topic}/@move fl")
         == "local -a described=(fly=:boolean); _describe -t values '' described -p '' -S ''\n"
     )
 
@@ -603,13 +606,13 @@ def test_shell_completes_rpc_arguments_from_the_server(shell, server, robot, tmp
         lambda: server.request("bash", f"synq topic call {topic}", topic, tcp=True)
     )  # scanned
     assert eventually(
-        lambda: server.request("bash", f"synq topic call {topic}/move gait=", "=", tcp=True)
+        lambda: server.request("bash", f"synq topic call {topic}/@move gait=", "=", tcp=True)
     )
     no_python = bin_with(tmp_path, "exit 1")  # what completes must have come from the server
     screen = run_shell(
-        shell, tmp_path, server.env, no_python, f"synq topic call {topic[:-2]}\tmo\tga\tw\t"
+        shell, tmp_path, server.env, no_python, f"synq topic call {topic[:-2]}\t@mo\tga\tw\t"
     )
-    assert f"synq topic call {topic}/move gait=walk " in screen
+    assert f"synq topic call {topic}/@move gait=walk " in screen
 
 
 @pytest.mark.parametrize("shell", ["bash", "zsh"])

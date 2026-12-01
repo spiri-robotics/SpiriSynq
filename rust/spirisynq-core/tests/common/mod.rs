@@ -49,6 +49,11 @@ x-remote-methods:
     parameters: {type: object, properties: {user: {type: string}, path: {type: string}, start: {type: integer}}}
     returns: {type: string}
   snapshot: {}
+  ping: {x-unguarded: true}
+  logs:
+    x-key: logs/{name}
+    x-unguarded: true
+    parameters: {type: object, properties: {name: {type: string}}}
 "##;
 
 pub fn schema_from(text: &str) -> Arc<TypeSchema> {

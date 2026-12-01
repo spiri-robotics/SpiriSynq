@@ -105,7 +105,7 @@ class Robot(Unnamed):
         """Read a file."""
         return b""
 
-    @remote_method
+    @remote_method(guard=False)
     def stream(self) -> Iterator[int]:
         yield 1
 
@@ -204,6 +204,8 @@ def test_remote_methods():
     assert set(read["parameters"]["properties"]) == {"path", "start"}
     assert read["parameters"]["required"] == ["path"]
     assert methods["stream"]["x-generator"] is True
+    assert methods["stream"]["x-unguarded"] is True
+    assert "x-unguarded" not in methods["gen"]
     assert methods["stream"]["returns"] == {"type": "integer"}
     assert methods["gen"]["returns"] == {"type": "integer"}
     assert methods["plain"]["parameters"]["properties"]["mode"] == {

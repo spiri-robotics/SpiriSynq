@@ -37,6 +37,17 @@ fn key_expressions() {
         ("a/**/c", "a/b/**", true),
         ("a/b", "a", false),
         ("a", "a/b", false),
+        // No wildcard stands for a chunk that starts with `@`.
+        ("a/@m", "a/@m", true),
+        ("a/@m", "**/@m", true),
+        ("a/@m", "*/@m", true),
+        ("a/@m", "a/@n", false),
+        ("a/@m", "**", false),
+        ("a/@m", "a/*", false),
+        ("a/@m/x", "a/**", false),
+        ("a/@m/x", "a/@m/**", true),
+        ("**/@m", "**", false),
+        ("**/@m", "**/@m", true),
     ] {
         assert_eq!(intersects(a, b), meet, "{a} {b}");
         assert_eq!(intersects(b, a), meet, "{b} {a}");

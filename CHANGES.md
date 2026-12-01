@@ -58,6 +58,18 @@
   the calling thread, in an event loop of their own, not on a SpiriSynq thread; only a blocking
   call made on a running loop still sends them to one.
 
+### Fixes
+
+- **A remote method's key starts with `@`**: `<topic>/@<method>`, or `<topic>/@` and its key
+  template filled in. Zenoh's wildcards never match a chunk that starts with `@`, so a query
+  reaches a method only when it names it: `**/@arm` calls every `arm`, but `**` or `robot/**`
+  calls nothing, and zenoh never delivers those queries to a method at all. The built-in queries
+  keep their keys. This changes the wire protocol: a caller that builds keys itself, such as
+  `synq topic call` (`./robot/@arm`) or raw zenoh, writes the `@`. An `x-key` that starts with
+  `@` is refused, and so is a method whose key is an on-demand field's. `guard=False`
+  (`x-unguarded: true`) drops the `@` from a method that's safe to run from any query, such as a
+  health check: every wildcard that matches its key reaches it, `**` included.
+
 ### Improvements
 
 - **The TypeScript API is checked to type as specified**: `ts/prototype` declares its types and

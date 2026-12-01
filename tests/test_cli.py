@@ -184,27 +184,29 @@ def test_meta_type_schema(rover):
 
 
 def test_topic_call(rover):
-    code, out, err = invoke("topic", "call", "./rover/drive", "distance=2", "fast=true")
+    code, out, err = invoke("topic", "call", "./rover/@drive", "distance=2", "fast=true")
     assert code == 0 and documents(out) == [4.0] and "done" in err
-    _, out, _ = invoke("topic", "call", "host/rover/countdown", "start=3")
+    _, out, _ = invoke("topic", "call", "host/rover/@countdown", "start=3")
     assert documents(out) == [3, 2, 1]
     # A value that isn't YAML is its text: here, the wrong type.
-    code, _, err = invoke("topic", "call", "./rover/drive", "distance=[")
+    code, _, err = invoke("topic", "call", "./rover/@drive", "distance=[")
     assert code == 1 and "distance" in err
-    code, _, err = invoke("topic", "call", "./rover/drive", "distance=-1")
+    code, _, err = invoke("topic", "call", "./rover/@drive", "distance=-1")
     assert code == 1 and "ValueError: can't drive backwards" in err
 
 
 def test_a_raw_reply_prints_as_binary(rover):
-    _, out, _ = invoke("topic", "call", "./rover/snapshot")
+    _, out, _ = invoke("topic", "call", "./rover/@snapshot")
     assert documents(out) == [b"\x89PNG"]
 
 
 def test_topic_call_errors(rover):
-    code, _, err = invoke("topic", "call", "./rover/drive", "badarg")
+    code, _, err = invoke("topic", "call", "./rover/@drive", "badarg")
     assert code == 1 and "isn't key=value" in err
-    code, _, err = invoke("topic", "call", "host/nobody/drive", "--timeout", "0.3")
-    assert code == 2 and "no reply" in err
+    code, _, err = invoke("topic", "call", "host/nobody/@drive", "--timeout", "0.3")
+    assert code == 2 and "no reply" in err and "starts with @" not in err
+    code, _, err = invoke("topic", "call", "host/rover/drive", "--timeout", "0.3")
+    assert code == 2 and "as in host/rover/@drive" in err
 
 
 def test_a_call_cut_short(rover):
@@ -224,7 +226,7 @@ def test_a_call_cut_short(rover):
 
         thread = threading.Thread(target=answer)
         thread.start()
-        code, out, err = invoke("topic", "call", "host/slow/set_limit", "percent=7", "-t", "1")
+        code, out, err = invoke("topic", "call", "host/slow/@set_limit", "percent=7", "-t", "1")
         thread.join()
         assert documents(out) == [7]
         assert code == 2 and "cut short" in err

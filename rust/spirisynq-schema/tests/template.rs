@@ -26,19 +26,29 @@ fn parses_chunks() {
         ]
     );
     assert_eq!(t.placeholders().collect::<Vec<_>>(), ["path"]);
-    assert_eq!(t.key_expr(), "read/data/**");
+    assert_eq!(t.key_expr(), "@read/data/**");
     assert_eq!(t.to_string(), "read/data/{path:**}");
 
     let t = template("arm/{joint}/move/{_speed2}");
     assert_eq!(t.placeholders().collect::<Vec<_>>(), ["joint", "_speed2"]);
-    assert_eq!(t.key_expr(), "arm/*/move/*");
+    assert_eq!(t.key_expr(), "@arm/*/move/*");
     assert_eq!(t.to_string(), "arm/{joint}/move/{_speed2}");
     assert_eq!(t.clone(), t);
     assert!(format!("{t:?}").contains("joint"));
 
+    let t = template("arm/{joint}").unguarded();
+    assert!(!t.guarded());
+    assert_eq!(t.key_expr(), "arm/*");
+    assert_eq!(t.fill(&[("joint", "a")]).unwrap(), "arm/a");
+    assert_eq!(t.matches("arm/a"), Some(Ok(args(&[("joint", "a")]))));
+    assert_eq!(t.matches("@arm/a"), None);
+    assert_eq!(t.to_string(), "arm/{joint}");
+    assert_ne!(t, template("arm/{joint}"));
+    assert!(template("arm/{joint}").guarded());
+
     let t = template("ping%");
     assert_eq!(t.placeholders().count(), 0);
-    assert_eq!(t.key_expr(), "ping%");
+    assert_eq!(t.key_expr(), "@ping%");
 }
 
 #[test]
@@ -72,19 +82,22 @@ fn rejects_bad_templates() {
 #[test]
 fn fills_keys() {
     let t = template("read/data/{path:**}");
-    assert_eq!(t.fill(&[("path", "a/b.txt")]).unwrap(), "read/data/a/b.txt");
-    assert_eq!(t.fill(&[("path", "")]).unwrap(), "read/data");
+    assert_eq!(
+        t.fill(&[("path", "a/b.txt")]).unwrap(),
+        "@read/data/a/b.txt"
+    );
+    assert_eq!(t.fill(&[("path", "")]).unwrap(), "@read/data");
     assert_eq!(
         t.fill(&[("path", "100%/*$?#")]).unwrap(),
-        "read/data/100%25/%2A%24%3F%23"
+        "@read/data/100%25/%2A%24%3F%23"
     );
     let t = template("arm/{joint}");
     assert_eq!(
         t.fill(&[("other", "x"), ("joint", "a/b%")]).unwrap(),
-        "arm/a%2Fb%25"
+        "@arm/a%2Fb%25"
     );
-    assert_eq!(t.fill(&[("joint", "élan")]).unwrap(), "arm/élan");
-    assert_eq!(template("ping").fill(&[]).unwrap(), "ping");
+    assert_eq!(t.fill(&[("joint", "élan")]).unwrap(), "@arm/élan");
+    assert_eq!(template("ping").fill(&[]).unwrap(), "@ping");
 }
 
 #[test]
@@ -116,27 +129,30 @@ fn fill_errors() {
 fn matches_keys() {
     let t = template("read/data/{path:**}");
     assert_eq!(
-        t.matches("read/data/a/b%25"),
+        t.matches("@read/data/a/b%25"),
         Some(Ok(args(&[("path", "a/b%")])))
     );
-    assert_eq!(t.matches("read/data"), Some(Ok(args(&[("path", "")]))));
-    assert_eq!(t.matches("read/other/a"), None);
-    assert_eq!(t.matches("read"), None);
-    assert_eq!(t.matches("read/data//a"), None);
+    assert_eq!(t.matches("@read/data"), Some(Ok(args(&[("path", "")]))));
+    assert_eq!(t.matches("@read/other/a"), None);
+    assert_eq!(t.matches("@read"), None);
+    assert_eq!(t.matches("@read/data//a"), None);
+    assert_eq!(t.matches("@"), None);
+    // A method's key always starts with the mark.
+    assert_eq!(t.matches("read/data/a"), None);
     assert_eq!(t.matches(""), None);
 
     let t = template("arm/{joint}/move");
     assert_eq!(
-        t.matches("arm/a%2Fb/move"),
+        t.matches("@arm/a%2Fb/move"),
         Some(Ok(args(&[("joint", "a/b")])))
     );
-    assert_eq!(t.matches("arm/a/move/extra"), None);
-    assert_eq!(t.matches("arm/a"), None);
-    assert_eq!(t.matches("arm"), None);
+    assert_eq!(t.matches("@arm/a/move/extra"), None);
+    assert_eq!(t.matches("@arm/a"), None);
+    assert_eq!(t.matches("@arm"), None);
 
     let t = template("{all:**}");
-    assert_eq!(t.matches(""), Some(Ok(args(&[("all", "")]))));
-    assert_eq!(t.matches("x/y"), Some(Ok(args(&[("all", "x/y")]))));
+    assert_eq!(t.matches("@"), Some(Ok(args(&[("all", "")]))));
+    assert_eq!(t.matches("@x/y"), Some(Ok(args(&[("all", "x/y")]))));
 }
 
 #[test]
@@ -145,14 +161,14 @@ fn decoding_accepts_only_what_encoding_writes() {
     let rest = template("k/{v:**}");
     let bad = Some(Err(KeyError::BadEscape("v".into())));
     for chunk in ["%2a", "%41", "%", "%2", "%zz", "%é", "a*", "$", "?", "#"] {
-        assert_eq!(one.matches(&format!("k/{chunk}")), bad, "{chunk}");
-        assert_eq!(rest.matches(&format!("k/{chunk}")), bad, "{chunk}");
+        assert_eq!(one.matches(&format!("@k/{chunk}")), bad, "{chunk}");
+        assert_eq!(rest.matches(&format!("@k/{chunk}")), bad, "{chunk}");
     }
     // A `/` inside one chunk only makes sense for `{name}`.
-    assert_eq!(rest.matches("k/a%2Fb"), bad);
-    assert_eq!(rest.matches("k/ok/%41"), bad);
+    assert_eq!(rest.matches("@k/a%2Fb"), bad);
+    assert_eq!(rest.matches("@k/ok/%41"), bad);
     // The shape is checked before any value is decoded.
-    assert_eq!(template("k/{v}/end").matches("k/%41/other"), None);
+    assert_eq!(template("k/{v}/end").matches("@k/%41/other"), None);
 }
 
 /// A value for a `{name}` placeholder: anything non-empty.

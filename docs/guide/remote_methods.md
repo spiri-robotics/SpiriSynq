@@ -72,8 +72,12 @@ in every language can call them. Arguments and return values must be types Spiri
 serialize, unless the [hooks](#hooks-on-the-caller) or a
 [raw remote method](#raw-remote-methods) encode them some other way.
 
-A remote method answers on the key `<topic>/<method name>`, unless you give it a
-[key template](#methods-that-own-part-of-the-key-tree).
+A remote method answers on the key `<topic>/@<method name>`, unless you give it a
+[key template](#methods-that-own-part-of-the-key-tree). Zenoh's wildcards never match a key chunk
+that starts with `@`, so a call reaches a method only when it names the method: `**/@arm` calls
+`arm` on every object that has one, but a query on `**` or `robot/**` calls nothing. Write the `@`
+only when you call by key, as `synq topic call` does; SpiriSynq adds it to the method's own
+key.
 
 ## Async
 
@@ -246,9 +250,9 @@ class FileTree(SyncableObject):
 
 ```python
 files = FileTree.from_topic("robot1/files")
-files.list("logs")                    # get on robot1/files/read/list/logs
+files.list("logs")                    # get on robot1/files/@read/list/logs
 for chunk in files.read("logs/today.txt"):
-    ...                               # get on robot1/files/read/data/logs/today.txt
+    ...                               # get on robot1/files/@read/data/logs/today.txt
 ```
 :::
 
@@ -293,24 +297,24 @@ export const FileTree = synq
 
 ```ts
 const files = await FileTree.mirror("robot1/files");
-await files.list({ path: "logs" });   // get on robot1/files/read/list/logs
+await files.list({ path: "logs" });   // get on robot1/files/@read/list/logs
 for await (const chunk of files.read({ path: "logs/today.txt" })) {
-  // get on robot1/files/read/data/logs/today.txt
+  // get on robot1/files/@read/data/logs/today.txt
 }
 ```
 :::
 ::::
 
-You call the method as usual; SpiriSynq builds the key. On the owner, the method answers every key
-the template matches.
+You call the method as usual; SpiriSynq builds the key, starting the template with `@`. On the
+owner, the method answers every key the template matches.
 
 Why put the path in the key and not in an argument? Because Zenoh's access control works on keys.
 With the path in the key, the router's ACL can do the permission checks for you:
 
-- allow `robot1/files/read/**` for the ground station, and `robot1/files/write/**` only for the
+- allow `robot1/files/@read/**` for the ground station, and `robot1/files/@write/**` only for the
   maintenance laptop;
-- allow `robot1/files/read/list/**` to everyone, so anyone can browse, but
-  `robot1/files/read/data/logs/**` only to some.
+- allow `robot1/files/@read/list/**` to everyone, so anyone can browse, but
+  `robot1/files/@read/data/logs/**` only to some.
 
 That's why the operations above are grouped by what they do (`read/…`, `write/…`) before the path:
 one ACL rule can then cover a whole group.
@@ -392,7 +396,8 @@ Keep this in mind when you write ACL rules: a file named `a*b` is the key chunk 
 
 No two members of a type may answer the same key. `read/{path:**}` and `read/list/{path:**}`
 overlap, and so do `read/{path:**}` and a field called `read`, because `**` also matches no
-chunks. A type with overlapping keys is refused when it's declared.
+chunks. A method `frame` and an on-demand field `@frame` overlap too: both are `<topic>/@frame`.
+A type with overlapping keys is refused when it's declared.
 
 ::::{tab-set}
 :sync-group: lang

@@ -174,6 +174,12 @@ def type_name(type_id: str) -> str:
     return type_id
 
 
+def method_key(name: str, method: dict) -> str:
+    """A method's key below its object's topic, without a key template: ``@name``, or ``name``
+    for an unguarded one."""
+    return name if method.get("x-unguarded") else f"@{name}"
+
+
 def methods(schema: dict | None) -> dict:
     return (schema or {}).get("x-remote-methods") or {}
 
@@ -196,11 +202,10 @@ def complete_method(incomplete: str) -> list:
         topic = inc[: inc.rfind("/")]
         if topic in topics:
             methods = endpoints(topic)
-            names = chunks((f"{topic}/{name}" for name in methods), inc)
+            by_key = {f"{topic}/{method_key(n, m)}": m for n, m in methods.items()}
+            names = chunks(by_key, inc)
             found = [v for v in found if v not in names]
-            found += [
-                (v, first_line(methods[v.rpartition("/")[2]].get("description"))) for v in names
-            ]
+            found += [(v, first_line(by_key[v].get("description"))) for v in names]
         return found
 
     return relative(incomplete, complete)
@@ -261,7 +266,7 @@ def complete_arguments(ctx: click.Context, incomplete: str) -> list:
         target = source.base_topic() + target[1:]
     topic, _, method = target.rpartition("/")
     schema = source.schema(topic) if topic else None
-    endpoint = methods(schema).get(method)
+    endpoint = {method_key(n, m): m for n, m in methods(schema).items()}.get(method)
     if not endpoint:
         return []
     defs = schema.get("$defs", {})

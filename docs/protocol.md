@@ -49,7 +49,7 @@ Under the topic:
 | --- | --- | --- |
 | `<field>`, `<field>/<sub-field>`… | owner and mirrors | puts of field values |
 | `@<field>` | owner | puts of an on-demand field |
-| `<method key>` | owner's queryable | remote calls |
+| `@<method key>` | owner's queryable | remote calls |
 | `sr_rehydrate` | owner's queryable | the object's full state |
 | `sr_metadata`, `sr_metadata/<type>` | owner's queryable | the object's address, owner and types |
 | `sr_object_schema`, `sr_type_schema/<type>` | owner's queryable | the type's schema |
@@ -287,6 +287,7 @@ SpiriSynq's own keywords:
 | `x-remote-methods` | root | One entry per remote method: `parameters` (a JSON Schema for its arguments), `returns` (each reply's schema), and `description`. |
 | `x-key` | a remote method | The method's key template, if it isn't the method's name. |
 | `x-generator` | a remote method | It replies any number of times; without it, exactly once. |
+| `x-unguarded` | a remote method | Its key has no `@`: `<topic>/<method>`, which every matching wildcard reaches. |
 | `x-wasm` | root | The type's WASM code (see [Code](#code-sr-code)). |
 | `x-sync: fields` | a `$defs` entry | A `SubSyncableDataclass`: each of its fields has its own key. |
 | `x-yaml-tag` | a value or `$defs` entry | The tag the value travels with. |
@@ -304,7 +305,11 @@ of the served schema, and fetched by hash.
 
 ## Remote calls
 
-A call is a Zenoh query on the method's key: `<topic>/<method>`, or its key template filled in.
+A call is a Zenoh query on the method's key: `<topic>/@<method>`, or `<topic>/@` and its key
+template filled in. Zenoh's wildcards never match a chunk that starts with `@`, so a query reaches a
+method only when it writes the method's key out. A method with `x-unguarded` has no `@`: it answers
+on `<topic>/<method>` every query that matches that key, `**` included; for one with a key
+template, the template's part is still written out.
 
 - **Arguments** not in the key template are one YAML mapping in the query's payload, by name.
   Selector parameters aren't used by SpiriSynq, and are left to the caller (a raw method can read
@@ -318,11 +323,11 @@ A call is a Zenoh query on the method's key: `<topic>/<method>`, or its key temp
 - **Consolidation** must be off, or Zenoh keeps only the last reply.
 
 ```
-GET myhost/probe/add         payload: {a: 2, b: 40}
-  myhost/probe/add  application/yaml  42
-  myhost/probe/add  x-spirisynq/done  (empty)
+GET myhost/probe/@add        payload: {a: 2, b: 40}
+  myhost/probe/@add  application/yaml  42
+  myhost/probe/@add  x-spirisynq/done  (empty)
 
-GET myhost/probe/fail        payload: {}
+GET myhost/probe/@fail       payload: {}
   error reply       application/yaml  {type: ValueError, message: nope}
 ```
 
@@ -331,7 +336,8 @@ reply too.
 
 ### Key templates
 
-A method with `x-key: read/data/{path:**}` answers on a key it fills from its arguments.
+A method with `x-key: read/data/{path:**}` answers on `@read/data/…`, a key it fills from its
+arguments. `x-key` leaves the `@` out; a template that starts with one is an error.
 `{name}` is one chunk; `{name:**}` is the rest of the key, zero or more chunks, and comes last.
 Each placeholder is a string argument, which goes in the key rather than in the payload. The
 owner's queryable is declared with `*` and `**` in place of the placeholders.
@@ -343,16 +349,17 @@ Percent-encoding keeps placeholder values from acting as wildcards:
 | Escape | `%25` | `%2A` | `%24` | `%3F` | `%23` | `%2F` |
 
 Decoding accepts exactly these escapes and no others, so each value has exactly one key, and an
-access rule on `read/data/secret` can't be sidestepped with `read/data/%73ecret`. An empty chunk
+access rule on `@read/data/secret` can't be sidestepped with `@read/data/%73ecret`. An empty chunk
 is an error.
 
 ### Wildcards stand for the topic only
 
 A query reaches a member (a remote method or a built-in query) when it ends with that member's
-key written out, and the object's key for it matches. `**/add` calls `add` on every object that
-has one; `fleet/*/battery/set_limit` calls `set_limit` on every battery under `fleet`. A query on
-`**` or `myhost/**` reaches nothing, and `**/secret` doesn't call `read(path="secret")`, because
-`read`'s placeholder isn't written out. Each owner answers on its own key.
+key written out, and the object's key for it matches. `**/@add` calls `add` on every object that
+has one; `fleet/*/battery/@set_limit` calls `set_limit` on every battery under `fleet`. A query on
+`**` or `myhost/**` reaches nothing: for a method, zenoh never even delivers it, because no
+wildcard matches the `@` chunk. `**/@read` doesn't call `read(path="")` either, because `read`'s
+placeholder isn't written out. Each owner answers on its own key.
 
 (code-sr-code)=
 ## Code: `sr_code`

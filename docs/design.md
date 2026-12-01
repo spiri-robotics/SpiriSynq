@@ -248,7 +248,7 @@ Two design choices follow from this:
   Zenoh's `SourceInfo`, which the sender writes itself. That keeps mirrors in agreement; it
   doesn't stop anyone who can put on a key from claiming to be the owner. The access rules do.
 - **Variable parts go in the key.** A remote method can take part of the key tree
-  (`read/data/{path:**}`), so a router rule can allow `read/data/public/**` and refuse the rest.
+  (`read/data/{path:**}`), so a router rule can allow `@read/data/public/**` and refuse the rest.
   Values are escaped so that each has exactly one key, and a rule can't be sidestepped by escaping
   a character that didn't need it.
 

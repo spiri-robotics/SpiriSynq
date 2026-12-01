@@ -37,7 +37,7 @@ fn a_call_and_its_reply() {
     let call = the_call(notices(net.session(0)));
     assert_eq!(call.object, owner);
     assert_eq!(call.method, "set_limit");
-    assert_eq!(call.key, "robot/battery/set_limit");
+    assert_eq!(call.key, "robot/battery/@set_limit");
     assert_eq!(call.args, v("{percent: 80}"));
     assert_eq!(call.payload, None);
     net.session(0).reply(call.query, &v("80")).unwrap();
@@ -59,9 +59,9 @@ fn a_call_and_its_reply() {
     assert_eq!(
         net.trace()[..3],
         [
-            "1 get robot/battery/set_limit? application/yaml percent: 80",
-            "0 reply robot/battery/set_limit application/yaml 80",
-            "0 reply robot/battery/set_limit x-spirisynq/done <0 bytes>",
+            "1 get robot/battery/@set_limit? application/yaml percent: 80",
+            "0 reply robot/battery/@set_limit application/yaml 80",
+            "0 reply robot/battery/@set_limit x-spirisynq/done <0 bytes>",
         ]
     );
     // The call is over.
@@ -160,7 +160,7 @@ fn key_templates() {
     net.run();
     assert_eq!(
         net.trace()[0],
-        "1 get robot/battery/read/al%2Fice/logs/a%2Ab?token=abc application/yaml start: 5"
+        "1 get robot/battery/@read/al%2Fice/logs/a%2Ab?token=abc application/yaml start: 5"
     );
     let call = the_call(notices(net.session(0)));
     assert_eq!(

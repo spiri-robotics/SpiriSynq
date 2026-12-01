@@ -115,9 +115,20 @@ x-wasm: {...}                # see "Code entries and loaders"
 
 ## Remote method keys
 
-- A remote method answers on `<topic>/<method>` by default. A key template gives it part of the
-  key tree instead: `@remote_method(key="read/data/{path:**}")`. The schema records it as the
-  method's `x-key`.
+- A remote method answers on `<topic>/@<method>` by default. A key template gives it part of the
+  key tree instead: `@remote_method(key="read/data/{path:**}")` answers on
+  `<topic>/@read/data/…`. The schema records the template, without the `@`, as the method's
+  `x-key`; writing the `@` there is an error.
+- **The `@` is the method's guard** (decided 2026-11-28). Zenoh's wildcards never match a chunk
+  that starts with `@`, so no wildcard query reaches a method unless it writes the method's key
+  out: `**/@arm` arms every object that has `arm`, `**` or `robot/**` arms nothing, and zenoh
+  itself (routers and ACLs included) never delivers them to the queryable. The built-in queries
+  keep plain keys, so `**/sr_metadata` still finds every object. On-demand fields are `@` chunks
+  for the same reason.
+- **`x-unguarded`** (`guard=False`) drops the `@`, for a method that's safe to run from any query
+  (a health check). Its key is `<topic>/<method>`, and every query that matches it reaches it,
+  `**` included. A wildcard can't fill a placeholder, so a templated one still needs its
+  template's part written out. It still mustn't overlap a field's key, `@` or not.
 - `{name}` matches one chunk; `{name:**}` matches the rest (zero or more chunks) and must come
   last. Each placeholder is a `str` parameter of the method. The owner declares a queryable on the
   template with placeholders replaced by `*` / `**`, and passes the matched chunks as arguments.
@@ -584,7 +595,7 @@ YAML (encoding `application/yaml`); everything else passes through to the bindin
 | Key under `<topic>` | Who | What |
 | --- | --- | --- |
 | `<field>`, `<field>/<sub-field>`… | owner and mirrors | puts of field values |
-| `<method key>` | owner's queryable | remote calls |
+| `@<method key>` | owner's queryable | remote calls |
 | `sr_rehydrate` | owner's queryable | full state; with `field=<key>`, one on-demand field's last value |
 | `sr_metadata`, `sr_metadata/<type>` | owner's queryable | `{topic, owner: <zid>, type: <$id>, bases: [<$id>…]}` |
 | `sr_object_schema`, `sr_type_schema/<type>` | owner's queryable | the type's schema |
@@ -618,10 +629,11 @@ YAML (encoding `application/yaml`); everything else passes through to the bindin
   with the done reply too. Consolidation is always off.
 - **Wildcards stand for the topic part only** (decided 2026-11-11). A query reaches a member
   (a remote method or a built-in query) when it ends with that member's key written out and
-  the object's key for it matches the query: `**/set_limit` calls `set_limit` on every object
-  that has it, `fleet/*/battery/set_limit` on every battery under `fleet`, `**/sr_metadata`
-  asks every object. `**` or `robot/**` reaches nothing, and `**/set_limit` doesn't call
-  `read(path="set_limit")`, since `read`'s part isn't written out. Each owner answers on its
+  the object's key for it matches the query: `**/@set_limit` calls `set_limit` on every object
+  that has it, `fleet/*/battery/@set_limit` on every battery under `fleet`, `**/sr_metadata`
+  asks every object. `**` or `robot/**` reaches nothing, and `**/@set_limit` doesn't call
+  `read(path="@set_limit")`, since `read`'s part isn't written out. A method's key starts with
+  `@` (see "Remote method keys"), so zenoh delivers a query to it only when the query names it. Each owner answers on its
   own concrete key. Gathering the answers of a fan-out call is left to a `before_call` hook.
 
 ## Crate layout

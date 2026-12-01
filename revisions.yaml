@@ -59,7 +59,8 @@ revisions:
     date: 2026-11-28
     summary: >-
       Puts a field's settings in its type's schema, so a type built from the schema handles each
-      field as its declaration says, and documents building a class from a schema.
+      field as its declaration says, and documents building a class from a schema. A remote
+      method's key starts with `@`, so no wildcard query reaches a method unless it names it.
     author: Spiri Robotics
     draft: true
   - revision: "0.7"

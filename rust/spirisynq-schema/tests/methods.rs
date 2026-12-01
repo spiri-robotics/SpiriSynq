@@ -26,13 +26,18 @@ x-remote-methods:
     returns: {type: string, contentEncoding: base64, x-yaml-tag: "!!binary"}
     x-generator: true
   stop: {}
+  ping: {x-unguarded: true}
 "##;
 
 #[test]
 fn method_keys() {
     let s = ok(FILES);
     let names: Vec<&str> = s.methods().iter().map(|m| m.name.as_str()).collect();
-    assert_eq!(names, ["move", "read", "stop"]);
+    assert_eq!(names, ["move", "read", "stop", "ping"]);
+    assert!(s.method("move").unwrap().key.guarded());
+    let ping = s.method("ping").unwrap();
+    assert!(!ping.key.guarded());
+    assert_eq!(ping.key.key_expr(), "ping");
 
     let mv = s.method("move").unwrap();
     assert_eq!(mv.key, KeyTemplate::parse("move").unwrap());
@@ -43,7 +48,7 @@ fn method_keys() {
     );
 
     let read = s.method("read").unwrap();
-    assert_eq!(read.key.key_expr(), "read/data/**");
+    assert_eq!(read.key.key_expr(), "@read/data/**");
     assert!(read.generator);
 
     let stop = s.method("stop").unwrap();
@@ -57,21 +62,22 @@ fn method_keys() {
 #[test]
 fn routing_incoming_keys() {
     let s = ok(FILES);
-    let (m, args) = s.method_for_key("read/data/logs/today%3F").unwrap();
+    let (m, args) = s.method_for_key("@read/data/logs/today%3F").unwrap();
     assert_eq!(m.name, "read");
     assert_eq!(
         args,
         Ok(vec![("path".to_owned(), "logs/today?".to_owned())])
     );
-    let (m, args) = s.method_for_key("move").unwrap();
+    let (m, args) = s.method_for_key("@move").unwrap();
     assert_eq!((m.name.as_str(), args), ("move", Ok(vec![])));
-    let (m, args) = s.method_for_key("read/data/%41").unwrap();
+    let (m, args) = s.method_for_key("@read/data/%41").unwrap();
     assert_eq!(
         (m.name.as_str(), args),
         ("read", Err(KeyError::BadEscape("path".into())))
     );
-    assert!(s.method_for_key("root").is_none());
-    assert!(s.method_for_key("read/other").is_none());
+    assert!(s.method_for_key("@root").is_none());
+    assert!(s.method_for_key("@read/other").is_none());
+    assert!(s.method_for_key("move").is_none());
 }
 
 fn assert_rejects(body: &str, pointer: &str, kind: ErrorKind) {
@@ -109,6 +115,21 @@ fn method_errors() {
         "x-remote-methods: {move: {x-key: \"a//b\"}}",
         "/x-remote-methods/move/x-key",
         ErrorKind::Template("empty chunk".into()),
+    );
+    assert_rejects(
+        "x-remote-methods: {move: {x-key: \"@move\"}}",
+        "/x-remote-methods/move/x-key",
+        ErrorKind::Template("`@move`: the `@` on the wire is added, not written".into()),
+    );
+    assert_rejects(
+        "x-remote-methods: {\"@move\": {}}",
+        "/x-remote-methods/@move/x-key",
+        ErrorKind::Template("`@move`: the `@` on the wire is added, not written".into()),
+    );
+    assert_rejects(
+        "x-remote-methods: {move: {x-unguarded: 1}}",
+        "/x-remote-methods/move/x-unguarded",
+        ErrorKind::Expected("true or false"),
     );
     assert_rejects(
         "x-remote-methods: {move: {parameters: []}}",
@@ -200,6 +221,18 @@ x-remote-methods:
             "remote method `b`",
         ),
         (
+            "properties: {\"@frame\": {}}\nx-remote-methods: {frame: {}}",
+            "/x-remote-methods/frame",
+            "field `@frame`",
+            "remote method `frame`",
+        ),
+        (
+            "properties: {move: {}}\nx-remote-methods: {move: {x-unguarded: true}}",
+            "/x-remote-methods/move",
+            "field `move`",
+            "remote method `move`",
+        ),
+        (
             "properties: {move: {}}\nx-remote-methods: {move: {}}",
             "/x-remote-methods/move",
             "field `move`",
@@ -219,6 +252,7 @@ fn keys_that_dont_overlap() {
     ok(r##"
 properties:
   gps: {$ref: "#/$defs/Gps"}
+  "@frame": {}
   logs: {}
 x-remote-methods:
   aim: {x-key: "gps/aim/{what}", parameters: {properties: {what: {type: string}}}}
@@ -227,6 +261,7 @@ x-remote-methods:
   tail: {x-key: "logs/tail/{rest:**}", parameters: {properties: {rest: {type: string}}}}
   read: {x-key: "read/{path:**}", parameters: {properties: {path: {type: string}}}}
   write: {x-key: "write/{path:**}", parameters: {properties: {path: {type: string}}}}
+  frame: {x-unguarded: true}
 $defs:
   Gps: {x-sync: fields, properties: {latitude: {}}}
 "##);
