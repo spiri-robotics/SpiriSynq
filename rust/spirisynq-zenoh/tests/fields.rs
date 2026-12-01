@@ -86,17 +86,43 @@ fn a_plain_put_reaches_the_owner_and_the_mirrors_alike() {
     let nodes = network(3);
     owner(&nodes[0], "robot/battery", ObjectOptions::default());
     mirror(&nodes[2], "robot/battery", ObjectOptions::default());
-    nodes[1]
-        .zenoh()
-        .put("robot/battery/voltage", "9.0")
-        .encoding("application/yaml")
-        .wait()
-        .unwrap();
-    let (data, origin) = incoming(&nodes[0], "voltage");
+    // zenoh drops a put sent before the sender knows the subscribers of its key, so one put
+    // misses them now and then: put again until both copies have taken one, keeping what each got.
+    let mut took_owner: Option<(Data, Origin)> = None;
+    let mut took_mirror: Option<(Data, Origin)> = None;
+    for _ in 0..400 {
+        nodes[1]
+            .zenoh()
+            .put("robot/battery/voltage", "9.0")
+            .encoding("application/yaml")
+            .wait()
+            .unwrap();
+        let mut copies = [(&mut took_owner, &nodes[0]), (&mut took_mirror, &nodes[2])];
+        for (slot, node) in copies.iter_mut() {
+            if slot.is_some() {
+                continue;
+            }
+            while let Ok(notice) = node.notices().try_recv() {
+                if let Notice::Incoming {
+                    path, data, origin, ..
+                } = notice
+                    && path == "voltage"
+                {
+                    **slot = Some((data, origin));
+                    break;
+                }
+            }
+        }
+        if took_owner.is_some() && took_mirror.is_some() {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(25));
+    }
+    let (data, origin) = took_owner.expect("the owner took the put");
     assert_eq!((data, origin), (Data::Value(v("9.0")), Origin::Write));
     // A put with no `SourceInfo` is someone else's write: a mirror applies it too. The owner isn't
     // a referee for writes.
-    let (data, origin) = incoming(&nodes[2], "voltage");
+    let (data, origin) = took_mirror.expect("the mirror took the put");
     assert_eq!((data, origin), (Data::Value(v("9.0")), Origin::Write));
 }
 

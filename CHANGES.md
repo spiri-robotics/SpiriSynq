@@ -131,6 +131,10 @@
   handler. The three tests that check Ctrl-C then waited for ever: their interrupt never reached
   the waiting thread. They pass however the suite is started now.
 
+- **The plain-put fields test puts again until both copies take one.** zenoh drops a put sent
+  before the sender knows the subscribers of its key, so the first put sometimes reached neither
+  the owner nor the mirror, and the test waited ten seconds for a notice that never came.
+
 ### Internal
 - **The release is 1.0, and what came before is 0.x.** The docs, the changelog and some code
   comments said "version 2" for this remake and "version 1" for the Python-only releases, v0.1.0
