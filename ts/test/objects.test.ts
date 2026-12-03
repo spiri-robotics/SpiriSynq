@@ -42,6 +42,12 @@ const Battery = synq
     run() {
       throw new RangeError("no");
     },
+  })
+  .remote("wait", {
+    params: { seconds: t.float().default(1) },
+    run() {
+      /* this copy answers at once; the Python one sleeps */
+    },
   });
 
 let net: Net;

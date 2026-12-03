@@ -8,9 +8,11 @@ import base64
 import json
 import sys
 import threading
+import time
 from collections.abc import Iterator
 from dataclasses import dataclass, field, fields
 
+from SpiriSynq.link import Link
 from SpiriSynq.remote_callables import remote_method
 from SpiriSynq.schema import class_from_schema, get_schema
 from SpiriSynq.session import Session
@@ -47,6 +49,10 @@ class Battery(SyncableObject):
     def fail(self) -> None:
         raise ValueError("no")
 
+    @remote_method
+    def wait(self, seconds: float = 1.0) -> None:
+        time.sleep(seconds)
+
 
 TYPES = {"Battery": Battery}
 objects: dict[str, SyncableObject] = {}
@@ -64,6 +70,11 @@ def plain(value):
         return {str(k): plain(v) for k, v in value.items()}
     if isinstance(value, SyncableObject):
         return {"object": value.synq_absolute_path}
+    if isinstance(value, Link):
+        return {"link": value.topic}
+    if isinstance(value, int) and not isinstance(value, bool) and abs(value) > 2**53 - 1:
+        # Beyond what JSON numbers carry exactly in JavaScript: the digits as text.
+        return {"bigint": str(value)}
     if hasattr(value, "__dataclass_fields__"):
         # `fields()`, not `__dataclass_fields__`: the pseudo-fields of a syncable class
         # (`events`, the `synq_` options) are in the latter, and a signal group isn't JSON.
@@ -72,9 +83,23 @@ def plain(value):
 
 
 def native(value):
-    if isinstance(value, dict) and set(value) == {"bytes"}:
-        return base64.b64decode(value["bytes"])
+    """JSON as a Python value, at any depth: a link in a list needs converting too."""
+    if isinstance(value, dict):
+        if set(value) == {"bytes"}:
+            return base64.b64decode(value["bytes"])
+        if set(value) == {"link"}:
+            return Link(value["link"])
+        if set(value) == {"bigint"}:
+            return int(value["bigint"])
+        return {k: native(v) for k, v in value.items()}
+    if isinstance(value, list):
+        return [native(v) for v in value]
     return value
+
+
+def schemas_of() -> dict[str, type]:
+    """The peer's own types, by schema `$id`, so a built class can follow a link to one."""
+    return {get_schema(cls)["$id"]: cls for cls in TYPES.values()}
 
 
 def say(word: str, value=None) -> None:
@@ -100,7 +125,7 @@ def main() -> None:
 def run(op: dict) -> None:
     kind = op["op"]
     if kind in ("own", "mirror"):
-        cls = TYPES.get(op.get("type")) or class_from_schema(op["schema"])
+        cls = TYPES.get(op.get("type")) or class_from_schema(op["schema"], schemas_of())
         name = op["name"]
         if kind == "own":
             obj = cls(op["topic"], synq_authoritive=True, **{k: native(v) for k, v in op.get("values", {}).items()})
@@ -128,13 +153,22 @@ def run(op: dict) -> None:
         say("value", getattr(objects[op["name"]], op["field"]))
     elif kind == "call":
         method = getattr(objects[op["name"]], op["method"])
-        result = method(**op.get("args", {}))
+        result = method(**native(op.get("args", {})))
         if op.get("stream"):
             result = list(result)
         say("result", result)
     elif kind == "close":
         objects.pop(op["name"]).close()
         say("done")
+    elif kind == "alive":
+        obj = objects[op["name"]]
+        want, alive = op["alive"], obj.synq_alive
+        for _ in range(100):
+            if bool(alive) == want:
+                break
+            time.sleep(0.05)
+            alive = obj.synq_alive
+        say("alive", [op["name"], bool(alive)])
     elif kind == "exit":
         sys.exit(0)
 

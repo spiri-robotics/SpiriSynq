@@ -42,17 +42,6 @@
   (`ws/0.0.0.0:10000`; `--listen` for others, `--config` for zenoh's configuration). It finds
   the rest of the network as any SpiriSynq process does, and routes for its browsers.
   `_core.Node` takes `listen=` to replace where a configuration listens.
-- **The browser core: `spirisynq-web`.** The engine runs in a page, compiled to wasm32, over a
-  zenoh client written for it: `link.rs` speaks real zenoh frames on `zenoh-proto`'s codec (the
-  InitSyn/OpenAck handshake, fragments both ways, keep-alives and a lease), and `client.rs` carries
-  out the core's commands as Declare/Interest/Push/Request/Response, with liveliness tokens,
-  matching status and SourceInfo. zenoh-nostd's own transport drops what doesn't fit one batch, so
-  it isn't used. `bridge.rs` is what JavaScript reads: JSON text and numbers in, JSON notices out,
-  values as `{"value": ..., "marks": ...}` read against the schema with the core's `from_json`
-  (now public, beside `to_json`). Its tests run natively: 13 against a real zenoh peer over TCP,
-  and a fake peer for the link protocol. The TypeScript package that drives it (`ts/src`,
-  `ts/test`, `ts/build-core.sh`) is committed with it; `ts/pkg` and `ts/node_modules` are build
-  output and aren't.
 - **A slow handler skips to the latest value.** A field's change waiting for its object's
   handlers is dropped when a newer one for that field arrives, so handlers that can't keep up
   see the latest value, in order, instead of falling further behind. Remote calls, liveliness,
@@ -104,10 +93,26 @@
   object: entered without a block it leaves the session the default, and `with` still restores
   what was there before.
 
-
 ### Improvements
 - The README describes this release: pip and npm install, one owner and mirror sample per language, both checked against the code.
 
+- **Why poses are composed by their owners.** "Design and background" compares the pose tree with
+  ROS 2's tf: a `Position`'s owner composes `pose` on the device and publishes it only while
+  someone listens, so a narrow link carries only the final poses someone follows, where tf sends every edge to every
+  reader. It also says what tf does that a `Position` doesn't: history, and poses at a past time.
+- **What SpiriSynq does, and what Zenoh does.** A table in "Design and background" says, feature
+  by feature, whether SpiriSynq, Zenoh or a Zenoh router provides it, or both have their own
+  version: access control, rate limits and size limits on narrow links, storages and replication,
+  timestamps, liveliness, QoS, and repairing lost updates. Its section on WASM now explains the
+  design: what code goes in the schema and what stays on the owner, source for bundled
+  interpreters, code fetched by hash, why code blocks, and the sandbox.
+- **Following keys, specified.** A new guide page describes `subscribe_key`: a read-only, live
+  map of the latest sample on every key a key expression matches, from any owner, dropping keys
+  that aren't sent for 30 seconds. An object can hold subscriptions of its own, set up in an open
+  callback (`@on_open.owner`, `@on_open.mirror`), and its WASM code reads them to see beyond its
+  own fields. Callbacks, specified anew, get only the object (and `trigger_field` if they take
+  it), read what they need from it, and can watch fields and subscriptions together. None of it
+  is in 1.0.0rc1. Document revision 0.8.
 - **The browser build is smaller.** `ts/build-core.sh` builds the core in a `[profile.wasm]`
   (`inherits = "release"`, `opt-level = "z"`) and then runs `wasm-opt -Oz`: 553,250 bytes, where the
   release profile alone gave 1,090,808. Native release builds keep the default profile.
@@ -205,7 +210,6 @@
   comments said "version 2" for this remake and "version 1" for the Python-only releases, v0.1.0
   to v0.6.0. They say 1.0 and 0.x now, and the old docs directory is `docs-0.x/`. The tag of the
   1.0.0rc1 release keeps its own name; only the prose changes.
-
 
 ## 1.0.0rc1
 

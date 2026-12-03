@@ -212,7 +212,9 @@ export class Session {
     let handle = this.types.get(def);
     if (handle === undefined) {
       try {
-        handle = this.core.addType(JSON.stringify(def.schema));
+        // `stringify`, not JSON.stringify: an int64 field's default is a bigint, which
+        // JSON.stringify refuses to write.
+        handle = this.core.addType(stringify(def.schema));
       } catch (e) {
         throw new TypeError(`${def.name}: ${(e as Error).message}`);
       }
@@ -388,6 +390,8 @@ class ObjectState {
   private local = false;
   /** Storing a value this copy already has, so its struct proxies don't publish it again. */
   private storing = false;
+  /** Building a new owner: the values it starts with are set, not changed, so no callback runs. */
+  constructing = false;
   private pendingLinks: Promise<unknown>[] = [];
   alive = false;
   closed = false;
@@ -471,6 +475,7 @@ class ObjectState {
 
   /** After a field changed: owner callbacks, then signals. */
   private changed(path: string): void {
+    if (this.constructing) return;
     const field = path.split("/")[0];
     if (this.owner) this.callbacks(this.def.parts.onOwner, field);
     signal(this.signals.get(field) ?? [], this.values[field]);
@@ -679,7 +684,6 @@ class ObjectState {
         return () => state.session.with((core, now) => core.unsubscribe(state.handle, path, now));
       },
       close: async () => state.close(),
-      [Symbol.asyncDispose]: async () => state.close(),
     };
   }
 
@@ -793,6 +797,13 @@ function prototypeOf(def: TypeDef): object {
       },
     });
   }
+  // `await using obj = await Type.own(...)`: closed at the end of the block, since JavaScript
+  // can't tell SpiriSynq when nothing refers to the object any more.
+  Object.defineProperty(proto, Symbol.asyncDispose, {
+    async value(this: object) {
+      stateOf(this).close();
+    },
+  });
   prototypes.set(def, proto);
   return proto;
 }
@@ -812,11 +823,13 @@ export async function ownObject(def: TypeDef, topic: string, values: Record<stri
   const handle = s.with((core, now) => core.createOwner(full, s.typeHandle(def), options, now));
   const state = new ObjectState(s, def, handle, full, true, false);
   states.set(state.instance, state);
+  state.constructing = true;
   for (const [name, d] of Object.entries(def.parts.fieldMap)) {
     const value = name in values ? values[name] : state.values[name];
     if (value !== undefined) state.set(name, value);
     else void d;
   }
+  state.constructing = false;
   return state.instance;
 }
 
