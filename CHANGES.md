@@ -136,6 +136,10 @@
   build a type from a schema.
 
 ### Tests
+- **Values and the wire form are tested without a network.** `ts/test/values.test.ts` writes and reads
+  defaults of every kind, byte strings marked by where they sit in a value, big integers, sets, maps,
+  links as topics, and structs whose skipped fields don't travel. Field hooks and errors now need no
+  Python peer to be checked.
 - **A schema reads and writes the same way in both languages.** `ts/test/types.test.ts` builds the
   type `ts/test/peers/flags.py` declares and compares the two schemas, so defaults, optionals, a struct
   in `$defs`, sets, maps, bytes, links and the settings keys `x-priority`, `x-reliable`,
