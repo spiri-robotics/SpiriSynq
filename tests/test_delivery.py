@@ -367,6 +367,8 @@ def test_the_async_handler_runner(monkeypatch):
             return None
 
     handlers.put((Gone(), ()))  # a handler that's been collected: nothing to start
+    handlers.close()  # psygnal 0.17 asks a backend to close; 0.15.1 never calls it
+    assert not handlers.running.is_set(), "closing leaves the running flag up"
 
 
 def test_a_waiting_change_is_dropped_for_a_newer_one(monkeypatch):

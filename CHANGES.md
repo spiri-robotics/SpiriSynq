@@ -79,6 +79,10 @@
   "Every peer applies every write" in the design document.
 
 ### Fixes
+- **A session opens with psygnal 0.17.** `AsyncHandlers` gained the `close()` method psygnal 0.17
+  added to what an async backend must provide. Without it, a fresh install of SpiriSynq — which
+  resolves psygnal 0.17, where the lock file has 0.15.1 — failed at the first `Session(...)` with
+  "Can't instantiate abstract class AsyncHandlers". SpiriSynq works with 0.15.1 as before.
 
 - **A remote method's key starts with `@`**: `<topic>/@<method>`, or `<topic>/@` and its key
   template filled in. Zenoh's wildcards never match a chunk that starts with `@`, so a query

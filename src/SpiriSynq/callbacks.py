@@ -100,6 +100,12 @@ class AsyncHandlers(psygnal_async._AsyncBackend):
     async def run(self) -> None:
         """Nothing to run: psygnal's own backends run a loop of their own here."""
 
+    def close(self) -> None:
+        """Put the running flag down. psygnal 0.17 asks every backend to close; psygnal 0.15.1
+        never calls this. Nothing is queued here and no task of ours is left: a handler ran on the
+        thread that emitted it."""
+        self._running.clear()
+
 
 def install_async_handlers() -> None:
     """Give psygnal SpiriSynq's way to run async handlers, unless the program gave it one."""
