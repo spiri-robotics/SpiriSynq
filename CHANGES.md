@@ -79,6 +79,10 @@
   "Every peer applies every write" in the design document.
 
 ### Fixes
+- **A schema property that isn't an object reads as a field of anything.** `synq.fromSchema` failed on a
+  property written as `true` or `false`, the boolean schemas JSON Schema 2020-12 allows: `TypeError:
+  Cannot use 'in' operator to search for 'default' in true`. Python's `hint` reads those as `Any`; the
+  TypeScript reader now reads them as a field with no kind instead of failing.
 - **A session opens with psygnal 0.17.** `AsyncHandlers` gained the `close()` method psygnal 0.17
   added to what an async backend must provide. Without it, a fresh install of SpiriSynq — which
   resolves psygnal 0.17, where the lock file has 0.15.1 — failed at the first `Session(...)` with

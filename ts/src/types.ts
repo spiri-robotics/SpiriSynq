@@ -306,7 +306,9 @@ class Reader {
   fields(properties: Schema): Record<string, Describes> {
     const out: Record<string, Describes> = {};
     for (const [key, entry] of Object.entries(properties)) {
-      const e = (entry ?? {}) as Schema;
+      // A property that isn't an object at all (`true`, `false`, null) describes nothing. Python's
+      // `hint` reads those as Any, so read them as a field of anything instead of failing on them.
+      const e = (entry !== null && typeof entry === "object" && !Array.isArray(entry) ? entry : {}) as Schema;
       let d = this.describe(e);
       if (d instanceof Field) {
         if ("default" in e) d = d.default(e.default);

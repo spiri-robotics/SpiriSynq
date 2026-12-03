@@ -158,3 +158,32 @@ test("what this version hasn't got throws by name", () => {
   assert.throws(() => loose.remote("x", { run: {} }), /WASM code/);
   assert.throws(() => loose.remote("x", { run() {}, beforeCall() {} }), /beforeCall/);
 });
+
+test("a type id is used as it stands when it is already a URN or a URL", () => {
+  const idOf = (name: string, id: string) => (synq.schemaOf(synq.type(name, { id })) as any).$id;
+  assert.equal(idOf("Plain", "9b8a7c6d-5e4f-3a2b-1c0d-9e8f7a6b5c4d:1"), "urn:uuid:9b8a7c6d-5e4f-3a2b-1c0d-9e8f7a6b5c4d:1");
+  assert.equal(idOf("Urn", "urn:uuid:8b7a6c5d-4e3f-2a1b-0c9d-8e7f6a5b4c3d:1"), "urn:uuid:8b7a6c5d-4e3f-2a1b-0c9d-8e7f6a5b4c3d:1");
+  assert.equal(idOf("Url", "https://example.org/gadget:v2"), "https://example.org/gadget:v2");
+});
+
+test("a description that names several kinds reads as a field with no kind", () => {
+  const read = synq.fromSchema({
+    $id: "urn:uuid:4e5f6071-8293-a4b5-c6d7-e8f90a1b2c3d:1",
+    title: "Mixed",
+    type: "object",
+    properties: {
+      either: { anyOf: [{ type: "string" }, { type: "integer" }, { type: "null" }] },
+      both: { type: ["array", "object"] },
+      nothing: true,
+      deny: false,
+    },
+  });
+  // Several kinds and no one kind: a field of anything, but `either` allows null.
+  assert.equal(described(read, "either").kind, "any");
+  assert.equal(described(read, "either").settings.optional, true);
+  assert.equal(described(read, "both").kind, "any");
+  assert.equal(described(read, "both").settings.optional, false);
+  // A boolean schema describes nothing: `true` and `false` both read as a field of anything.
+  assert.equal(described(read, "nothing").kind, "any");
+  assert.equal(described(read, "deny").kind, "any");
+});
