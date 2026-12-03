@@ -163,6 +163,10 @@
   the owner nor the mirror, and the test waited ten seconds for a notice that never came.
 
 ### Internal
+- **Built wheels are installed and used, not just built.** `smoke`, `smoke-musl` and `smoke-sdist`
+  jobs put each wheel, and the sdist, into a clean Python 3.13 and use it: import the engine, run
+  `synq --help`, and sync an owner to a mirror over loopback TCP (`scripts/smoke_wheel.py`).
+  `publish` waits for them. The sdist build now pins the Rust the wheels are built with.
 
 - **`make check` and CI build and test the TypeScript package.** `make ts-build` puts the wasm core
   in `ts/pkg` and installs `ts/node_modules`; `make ts-test` runs the package's tests against Python
