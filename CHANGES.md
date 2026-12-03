@@ -168,6 +168,11 @@
   the owner nor the mirror, and the test waited ten seconds for a notice that never came.
 
 ### Internal
+- **npm publishing.** `.github/workflows/npm-publish.yml` publishes `ts/` to npm as `spirisynq` from a
+  `v*.*.*` tag, with provenance and npm's trusted publishing instead of a token.
+  `scripts/check_ts_version.py` keeps the tag, `pyproject.toml` and `ts/package.json` in step (`1.0.0rc1`
+  there is `1.0.0-rc.1` here) and picks the dist-tag: pre-releases go to `next`.
+  `scripts/check_npm_tarball.py` checks what the tarball carries — entry points, types, and the wasm core.
 - **Built wheels are installed and used, not just built.** `smoke`, `smoke-musl` and `smoke-sdist`
   jobs put each wheel, and the sdist, into a clean Python 3.13 and use it: import the engine, run
   `synq --help`, and sync an owner to a mirror over loopback TCP (`scripts/smoke_wheel.py`).
