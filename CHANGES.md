@@ -136,6 +136,12 @@
   build a type from a schema.
 
 ### Tests
+- **A schema reads and writes the same way in both languages.** `ts/test/types.test.ts` builds the
+  type `ts/test/peers/flags.py` declares and compares the two schemas, so defaults, optionals, a struct
+  in `$defs`, sets, maps, bytes, links and the settings keys `x-priority`, `x-reliable`,
+  `x-ignore-incoming` and `x-lazy` are checked against real `synq schema export` output with no network
+  involved. The same file reads a schema back with `fromSchema`, checks each setting lands on its field,
+  and checks that what this version hasn't got (field hooks, `remoteRaw`, WASM code) says so by name.
 - **Rehydrate runs no callback.** `tests/test_callbacks.py` pins that a mirror's `@on_change.mirror`
   handler does not run over what rehydrate installs: only values that arrive after the copy follows the field
   reach the handler. The TypeScript case for the same rule is no longer skipped.

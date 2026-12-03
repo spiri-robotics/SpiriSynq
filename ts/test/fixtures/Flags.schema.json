@@ -1,0 +1,114 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "x-spirisynq-schema": 3,
+  "$id": "urn:uuid:7c4b9d1e-2f6a-4c38-9b5a-8e0d1f2a3b4c:1",
+  "title": "Flags",
+  "type": "object",
+  "properties": {
+    "plain": {
+      "type": "number",
+      "default": 0.0
+    },
+    "numbers": {
+      "type": [
+        "array",
+        "null"
+      ],
+      "items": {
+        "type": "integer"
+      },
+      "default": null
+    },
+    "place": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/Gps"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null
+    },
+    "raw": {
+      "type": "string",
+      "contentEncoding": "base64",
+      "x-yaml-tag": "!!binary",
+      "default": ""
+    },
+    "tags": {
+      "type": [
+        "array",
+        "null"
+      ],
+      "uniqueItems": true,
+      "items": {
+        "type": "string"
+      },
+      "default": null
+    },
+    "counts": {
+      "type": [
+        "object",
+        "null"
+      ],
+      "additionalProperties": {
+        "type": "integer"
+      },
+      "default": null
+    },
+    "optional_str": {
+      "type": [
+        "string",
+        "null"
+      ],
+      "default": null
+    },
+    "slow": {
+      "type": "number",
+      "default": 0.0,
+      "x-priority": "background"
+    },
+    "sure": {
+      "type": "integer",
+      "default": 0,
+      "x-reliable": true
+    },
+    "mine": {
+      "type": "integer",
+      "default": 0,
+      "x-ignore-incoming": true
+    },
+    "@stream": {
+      "type": "string",
+      "contentEncoding": "base64",
+      "x-yaml-tag": "!!binary",
+      "default": "",
+      "x-ignore-incoming": true,
+      "x-lazy": true
+    },
+    "big_state": {
+      "type": "integer",
+      "default": 0,
+      "x-skip-rehydrate": true
+    }
+  },
+  "$defs": {
+    "Gps": {
+      "title": "Gps",
+      "type": "object",
+      "x-yaml-tag": "!Gps",
+      "x-sync": "fields",
+      "properties": {
+        "latitude": {
+          "type": "number",
+          "default": 0.0
+        },
+        "longitude": {
+          "type": "number",
+          "default": 0.0
+        }
+      }
+    }
+  }
+}

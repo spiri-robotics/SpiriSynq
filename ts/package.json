@@ -24,7 +24,7 @@
     "directory": "ts"
   },
   "scripts": {
-    "build": "tsc -p . && rm -rf dist/pkg && cp -r pkg dist/pkg",
+    "build": "tsc -p . && rm -rf dist/pkg && cp -r pkg dist/pkg && mkdir -p dist/test/fixtures && cp test/fixtures/*.json dist/test/fixtures/",
     "test": "npm run build && node --test --test-concurrency=1 --experimental-test-coverage --test-coverage-include='dist/src/**' 'dist/test/**/*.test.js'"
   },
   "devDependencies": {
