@@ -111,6 +111,9 @@ test("an untyped mirror reads the owner's state and calls its methods", async ()
 });
 
 test("a link field follows to a mirror of its target", async () => {
+  // A second Battery, owned by Python too, so one list holds links to two different objects.
+  await ask({ op: "own", type: "Battery", name: "b2", topic: "./b2", values: { voltage: 5.5 } });
+
   await ask({
     op: "own",
     name: "h",
@@ -119,9 +122,9 @@ test("a link field follows to a mirror of its target", async () => {
     values: {
       name: "rig",
       device: { link: "py/b1" },
-      spares: [{ link: "py/b1" }],
+      spares: [{ link: "py/b1" }, { link: "py/b2" }],
       sparesMap: { first: { link: "py/b1" } },
-    where: { spot: { link: "py/b1" } },
+      where: { spot: { link: "py/b1" } },
       big: { bigint: "42" },
     },
   });
@@ -132,9 +135,12 @@ test("a link field follows to a mirror of its target", async () => {
   assert.equal(h.device.voltage, 13.5);
 
   // A link inside a collection is replaced too, and every link shares one mirror.
-  await until(() => !(h.spares[0] instanceof Link) && !(h.sparesMap.first instanceof Link));
+  await until(() => !(h.spares[0] instanceof Link) && !(h.spares[1] instanceof Link));
   assert.equal(h.spares[0], h.device);
   assert.equal(h.sparesMap.first, h.device);
+  // The other link in the same list follows its own owner, and isn't mistaken for the first.
+  assert.notEqual(h.spares[1], h.device);
+  assert.equal(h.spares[1].voltage, 5.5);
   // A link inside a struct follows too.
   assert.equal(h.where.spot, h.device);
 
@@ -313,6 +319,27 @@ test("an object declared the wrong way is refused", async () => {
 });
 
 
+
+test("a sample the copy can't read is reported, not applied", async () => {
+  const mirror = await Battery.mirror("py/b1");
+  const bad: [string, string][] = [];
+  (mirror as any).synq.onBadData((path: string, reason: string) => bad.push([path, reason]));
+
+  // A sample in an encoding of its own: the copy has no hook to read it, so it keeps its value.
+  await ask({ op: "raw", name: "b1", field: "raw", text: "hello", encoding: "zenoh/bytes" });
+  await until(() => bad.length > 0);
+  assert.equal(bad[0][0], "raw");
+  assert.match(bad[0][1], /isn't YAML|own encoding/);
+  assert.deepEqual(mirror.raw, new Uint8Array());
+
+  // A sample the core itself can't parse comes back as its own reason.
+  bad.length = 0;
+  await ask({ op: "raw", name: "b1", field: "voltage", text: "[unclosed", encoding: "application/yaml" });
+  await until(() => bad.length > 0);
+  assert.equal(bad[0][0], "voltage");
+  assert.notEqual(bad[0][1], "");
+  await mirror.synq.close();
+});
 
 test("an on-demand field takes no put, and an ordinary one takes no subscribe", async () => {
   const h = await Holder.own("./wanted", { name: "demand" });

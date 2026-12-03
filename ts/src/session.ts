@@ -662,6 +662,8 @@ class ObjectState {
     if (remote.stream) return replies;
     return (async () => {
       for await (const value of replies) return value;
+      // A method that answers once leaves this line to reach only when the core cuts a reply short
+      // without saying why: the caller then needs the same words as for an object that never answered.
       throw new TimeoutError(`${this.topic}: ${remote.name} got no answer`);
     })();
   }

@@ -166,6 +166,16 @@
   build a type from a schema.
 
 ### Tests
+- **A copy says what it can't read.** `peer.py` gained a `raw` op that sends a field a sample in an
+  encoding of the caller's choosing. `ts/test/session.test.ts` puts bytes into a bytes field through
+  `zenoh/bytes` and broken YAML into a number, and checks the copy names the field and the reason and
+  keeps its own value: that's what a field hook will take over from.
+- **Two links in one list follow their own owners.** The case now holds a list of two Batteries owned
+  by two processes; each entry becomes its own mirror, and neither is mistaken for the other.
+- **The engine has two ways to be found.** `ts/test/core.test.ts` hands `loadCore` the built WebAssembly
+  as bytes; `ts/test/coreweb.test.ts` hides Node from it and serves the same bytes over a stubbed
+  `fetch`, which is how a page finds the module beside its own glue. Both check that the core which
+  comes back answers, so loading has no untested half.
 - **A page and a Python object sync over a real WebSocket.** `ts/test/session.test.ts` opens one
   session against the peer's Battery: discovery by type id, mirrors typed, schema-supplied and
   untyped, links followed in a field, a list, a map and a struct, `ObjectNotFound` until an owner

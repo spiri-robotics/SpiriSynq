@@ -12,6 +12,7 @@ import time
 from collections.abc import Iterator
 from dataclasses import dataclass, field, fields
 
+from SpiriSynq import _core
 from SpiriSynq.link import Link
 from SpiriSynq.remote_callables import remote_method
 from SpiriSynq.schema import class_from_schema, get_schema
@@ -109,7 +110,10 @@ def say(word: str, value=None) -> None:
 def main() -> None:
     session = Session(
         base_topic="py",
-        config={"connect": {"endpoints": [sys.argv[1]]}, "scouting": {"multicast": {"enabled": False}}},
+        config={
+            "connect": {"endpoints": [sys.argv[1]]},
+            "scouting": {"multicast": {"enabled": False}},
+        },
     )
     session.as_default().__enter__()
     print("ready", flush=True)
@@ -128,10 +132,15 @@ def run(op: dict) -> None:
         cls = TYPES.get(op.get("type")) or class_from_schema(op["schema"], schemas_of())
         name = op["name"]
         if kind == "own":
-            obj = cls(op["topic"], synq_authoritive=True, **{k: native(v) for k, v in op.get("values", {}).items()})
+            obj = cls(
+                op["topic"],
+                synq_authoritive=True,
+                **{k: native(v) for k, v in op.get("values", {}).items()},
+            )
         else:
             obj = cls.from_topic(op["topic"])
         objects[name] = obj
+
         def report(field: str):
             # A field's signal emits (new, old), so take the first value and name the field
             # itself: a default argument would be filled by the second value instead.
@@ -169,6 +178,13 @@ def run(op: dict) -> None:
             time.sleep(0.05)
             alive = obj.synq_alive
         say("alive", [op["name"], bool(alive)])
+    elif kind == "raw":
+        # A sample in an encoding of the caller's choosing, or one the copy can't parse: this is
+        # what arrives for a field whose value travels as bytes.
+        obj = objects[op["name"]]
+        sample = _core.Sample(op["text"].encode(), op["encoding"])
+        obj.synq_session.node.send_raw(obj._synq_id, type(obj).synq_key_of(op["field"]), sample)
+        say("done")
     elif kind == "exit":
         sys.exit(0)
 
