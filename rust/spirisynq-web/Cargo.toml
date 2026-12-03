@@ -20,6 +20,8 @@ zenoh-proto = { git = "https://github.com/eclipse-zenoh/zenoh-nostd", rev = "9e1
 
 [dev-dependencies]
 spirisynq-zenoh = { path = "../spirisynq-zenoh" }
+# A real WebSocket for the tests: zenoh's ws link speaks it, and the page side must too.
+tungstenite = "0.24"
 
 [target.'cfg(target_arch = "wasm32")'.dependencies]
 # uhlc (under zenoh-proto) draws random ids through getrandom 0.2: the browser's crypto.

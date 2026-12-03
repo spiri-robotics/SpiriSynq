@@ -3662,6 +3662,7 @@ dependencies = [
  "spirisynq-schema",
  "spirisynq-yaml",
  "spirisynq-zenoh",
+ "tungstenite",
  "wasm-bindgen",
  "zenoh-proto",
 ]

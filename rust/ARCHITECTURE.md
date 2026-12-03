@@ -606,6 +606,24 @@ The bindings:
   `build-core.sh` asks for.
 - `zenoh-link-ws` listens on plain `ws` only, so pages served over https (which must use `wss`)
   need TLS terminated in front of the peer, or `wss` added upstream.
+- zenoh reports **no locator for an ephemeral `ws/127.0.0.1:0` listener**: `Session::info().locators()`
+  stays empty, where a `tcp/127.0.0.1:0` listener reports the port it got (measured 2026-12-03,
+  zenoh 1.10.2). A test or script that dials such a peer has to choose the port itself: bind one, read
+  it, let it go, then pass it in `listen/endpoints`.
+- What was wrong with browsers behind `synq zenoh serve` (ticket #f7efae3) was never named. It broke
+  against zenoh-nostd's `zenoh-sansio` transport, and that code never reached a commit: the first
+  commit for `spirisynq-web` is the working client, so there is nothing to bisect (measured 2026-12-03
+  with `git log -- rust/spirisynq-web`). The recorded shortfall above — `zenoh-sansio` drops a message
+  larger than one batch and reassembles no fragments — stays the leading explanation, because the
+  symptom was liveliness tokens and rehydrate replies missing while single puts got through.
+  What is pinned instead is the shape, natively: `spirisynq-web/tests/ws_serve.rs` runs a node listening
+  on `ws/` and `tcp/` with multicast scouting off (what `synq zenoh serve` is), its owner a second node
+  joined over TCP, and the page over a real WebSocket. Two mutations bound what that test detects.
+  With liveliness reporting disabled (`client.rs::token_alive` returns at once) the page gets no value
+  and reports `Rehydrated { complete: false }`, which is the shape of the old symptom: liveness is what
+  lets a fetch finish. With `sinfo: None` on puts, the test still passes, so SourceInfo does not carry
+  this path. `tungstenite` (0.24, already in the lock through `zenoh-link-ws`) is a dev-dependency for
+  that test alone.
 - Previously considered (zenoh-ts over `zenoh-plugin-remote-api`): it carries no SourceInfo and
   its WebSocket protocol is crate-private. Rejected in favour of real zenoh.
 
@@ -674,7 +692,7 @@ A Cargo workspace in `rust/`. Lower crates know nothing about the ones above the
 | `spirisynq-extism` | `WasmHost` over Extism 1.41 (wasmtime 49), with the bundled interpreters (see "The bundled interpreters"). Needs Rust 1.96 or newer, so the whole workspace does. | native |
 | `spirisynq-python` | PyO3 extension module `SpiriSynq._core`; the Python package in `src/SpiriSynq/` builds the user API on it. See "The Python extension module" below. | native |
 | `spirisynq-c` | The C ABI and its cbindgen header. The header-only C++ wrapper lives beside it in `rust/spirisynq-c/cpp/`. | native |
-| `spirisynq-web` | The browser build: a zenoh client link (`link.rs`) and session (`client.rs`, with zenoh's encoding table in `encoding.rs`) over `zenoh-proto`'s codec, the core behind them (`runtime.rs`), and the JSON boundary a page reads (`bridge.rs`, `js.rs` through wasm-bindgen). Platform-neutral and sans-I/O: its own tests run natively over TCP. | browser |
+| `spirisynq-web` | The browser build: a zenoh client link (`link.rs`) and session (`client.rs`, with zenoh's encoding table in `encoding.rs`) over `zenoh-proto`'s codec, the core behind them (`runtime.rs`), and the JSON boundary a page reads (`bridge.rs`, `js.rs` through wasm-bindgen). Platform-neutral and sans-I/O: its own tests run natively over TCP, and over a real WebSocket behind a serving peer (`tests/ws_serve.rs`). | browser |
 
 - **Shared memory** (zenoh's experimental SHM transport), between processes on one machine,
   measured with zenoh 1.10:

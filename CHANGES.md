@@ -136,6 +136,11 @@
   build a type from a schema.
 
 ### Tests
+- **A page behind a serving peer is tested in Rust.** `spirisynq-web/tests/ws_serve.rs` runs the
+  `synq zenoh serve` shape natively: a node listening on `ws/` and `tcp/` with multicast scouting off,
+  its owner a second node joined over TCP, and the page over a real WebSocket (`tungstenite`, added as a
+  dev-dependency of that test). It checks rehydrated values, a whole fetch, the owner's liveliness token
+  and a write each way.
 
 - **The Python peer of the TypeScript tests reports what happened.** A field's signal emits the new
   value and the old one, so the peer names the field itself instead of letting the old value fill a
