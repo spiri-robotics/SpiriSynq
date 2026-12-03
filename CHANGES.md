@@ -106,6 +106,7 @@
 
 
 ### Improvements
+- The README describes this release: pip and npm install, one owner and mirror sample per language, both checked against the code.
 
 - **The browser build is smaller.** `ts/build-core.sh` builds the core in a `[profile.wasm]`
   (`inherits = "release"`, `opt-level = "z"`) and then runs `wasm-opt -Oz`: 553,250 bytes, where the

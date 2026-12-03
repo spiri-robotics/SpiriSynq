@@ -1,144 +1,173 @@
 # SpiriSynq
 
-SpiriSynq keeps Python dataclass instances in sync across processes, machines, and languages over a [Zenoh](https://zenoh.io) pub/sub network. Define a typed dataclass, point multiple instances at the same topic, and field changes flow between them automatically.
+SpiriSynq keeps typed objects in sync across processes, machines and languages over a
+[Zenoh](https://zenoh.io) network. You declare a class once: its fields are synced, and the
+methods you mark can be called from any other process. No router is needed for local use; peers
+find each other directly.
 
-```python
-from dataclasses import dataclass
-from SpiriSynq.syncable_objects import SyncableObject
-
-@dataclass
-class Telemetry(SyncableObject):
-    altitude: float = 0.0
-    battery: int = 100
-
-# Process A — owns the data
-t = Telemetry("drone/telemetry", synq_authoritive=True)
-t.altitude = 42.5  # published to the network automatically
-
-# Process B — mirrors it
-mirror = Telemetry.from_topic("drone/telemetry")
-print(mirror.altitude)  # 42.5
-```
-
-## Installation
+## Install
 
 ```bash
 pip install SpiriSynq
 ```
 
-Requires Python 3.13+. A Zenoh router is optional for local use: peers discover each other directly.
+SpiriSynq requires Python 3.13 or newer. The package ships the Rust core as a compiled extension,
+in wheels for Linux (glibc and musl, x86_64 and aarch64), macOS and Windows.
 
-## How it works
+For a browser:
 
-Each syncable field maps to a Zenoh key expression `<topic>/<field>`. When a field changes, psygnal fires a signal, SpiriSynq serialises the new value to YAML, and publishes it. All subscribers on the same topic receive the update and apply it in-place without echo-looping it back.
-
-Nested dataclass fields sync at the sub-field level: a change to `robot.gps.latitude` publishes to `<topic>/gps/latitude`, not `<topic>/gps`. Inherit from `SubSyncableDataclass` to make a nested type fully evented without Zenoh overhead; alternatively, use `@dataclass(frozen=True)` for immutable value objects that are replaced atomically.
-
-## Authoritative vs mirror
-
-Sync is **bidirectional**: every instance both publishes its own changes and receives changes from others. `synq_authoritive` controls only the queryable side:
-
-- **Authoritative** (`synq_authoritive=True`): registers Zenoh queryables for full-state rehydration on connect, `@remote_method` RPCs, and schema/discovery endpoints. Sets the base topic prefix from the hostname.
-- **Mirror** (default): publishes and receives field changes just like an authoritative instance, but forwards RPC calls to the authoritative node rather than running them locally.
-
-```python
-# Both sides can write — sync is bidirectional
-counter = Counter("myapp/counter", synq_authoritive=True)
-mirror = Counter.from_topic("myapp/counter")
-mirror.value = 99  # received by counter
-```
-
-## Remote methods
-
-`@remote_method` exposes a method as a Zenoh queryable. Mirrors call it transparently: the call is routed to the authoritative node and the return value is sent back.
-
-```python
-from SpiriSynq.remote_callables import remote_method
-
-@dataclass
-class Robot(SyncableObject):
-    status: str = "idle"
-
-    @remote_method
-    def arm(self, mode: str = "auto") -> str:
-        self.status = "armed"
-        return f"armed in {mode} mode"
-
-# From a mirror — works exactly like a local call
-robot = Robot.from_topic("fleet/robot1")
-result = robot.arm(mode="manual")  # "armed in manual mode"
-```
-
-Generator and async generator methods are supported. The mirror receives a regular Python generator that streams values as each reply arrives.
-
-Custom timeouts: `robot.arm.timeout(5.0)(mode="manual")`.
-
-## Discovery
-
-```python
-from SpiriSynq.session import current_session
-
-session = current_session.get()
-for metadata in session.list_topics():
-    print(metadata["topic"], metadata["classes"])
-
-# Filter by type
-for metadata in session.list_topics(type_filter="Robot"):
-    robot = Robot.from_topic(metadata["topic"])
-```
-
-## Cross-language compatibility
-
-The wire format is plain Zenoh with YAML payloads. Any node that implements the [SpiriSynq protocol](docs/protocol.md): three built-in callables, per-field puts, and a JSON Schema describing each object, is a first-class participant. No library required on the other end.
-
-### TypeScript and the browser
-
-TypeScript declares the same objects: `synq.type(...)`, mirrors, and remote calls. The core runs in
-the page as WebAssembly (553 kB) over a real Zenoh client on a WebSocket link, so no router plugin
-and no server-side proxy is involved. A release tag publishes it to npm as `spirisynq`, at the Python
-package's version:
-
-```console
+```bash
 npm install spirisynq
 ```
 
-`ts/` is the source. To build the package from this checkout instead, use `nix develop .#rust`, which
-has the wasm32 target, wasm-bindgen-cli, binaryen, node and typescript.
+The npm package holds the same core compiled to WebAssembly (about 0.5 MB) and an ES module with
+its types. It runs in the page, over a WebSocket to a native peer that listens for it; Node is not
+supported. Any process can be that peer: `synq zenoh serve --listen ws/0.0.0.0:10000`.
 
-```console
-nix develop .#rust -c make ts-build   # the wasm core into ts/pkg, then ts/dist with npm run build
-cd ts && npm pack                     # the tarball: dist/src and dist/pkg
+## An object and its mirror
+
+Declare the type once. Both sides of the network use it, in either language.
+
+```python
+from dataclasses import dataclass
+
+from SpiriSynq.remote_callables import remote_method
+from SpiriSynq.syncable_objects import SyncableObject
+
+
+@dataclass
+class Counter(SyncableObject):
+    synq_type_id = "0b7e3c52-9a41-4f6d-8e2b-5c19d7a4f803:1"
+    value: int = 0
+
+    @remote_method
+    def reset(self, to: int = 0) -> int:
+        self.value = to
+        return self.value
+
+
+counter = Counter("./counter", synq_authoritive=True)   # this process owns it
+counter.value += 1                                      # published as it changes
+
+# Another process would write `Counter.from_topic("myhost/counter")`.
+mirror = Counter.from_topic(counter.synq_absolute_path)
+print(mirror.value)            # 1: the mirror fetched the owner's state
+print(mirror.reset(to=0))      # 0: the call runs on the owner, and its result comes back
 ```
 
-## Key configuration options
+The same object in a page. A browser has no hostname, so `baseTopic` gives it one:
 
-| Field | Default | Purpose |
+```ts
+import { synq, t } from "spirisynq";
+
+await synq.open({ connect: "ws/robot1.local:10000", baseTopic: "dashboard" });
+
+const Counter = synq
+  .type("Counter", { id: "0b7e3c52-9a41-4f6d-8e2b-5c19d7a4f803:1" })
+  .fields({ value: t.int() })
+  .remote("reset", {
+    params: { to: t.int().default(0) },
+    returns: t.int(),
+    run(self, { to }) {
+      self.value = to;
+      return self.value;
+    },
+  });
+
+const counter = await Counter.own("./counter");   // this page owns it
+counter.value += 1;                               // published as it changes
+
+// Another page would write `Counter.mirror("myhost/counter")`.
+const mirror = await Counter.mirror(counter.synq.topic);
+console.log(mirror.value);              // 1: the mirror fetched the owner's state
+console.log(await mirror.reset({ to: 0 }));   // 0: the call runs on the owner
+
+mirror.synq.on("value", (value) => console.log(`value is now ${value}`));
+```
+
+The TypeScript block above is `ts/examples/readme.ts`, which `tsc` type-checks, and the Python one
+runs in `tests/test_readme.py`. Both take the shape the guide teaches:
+[Getting started](https://spiri-robotics.github.io/SpiriSynq/guide/getting_started.html).
+
+## Languages
+
+| Language | Where it runs | Status |
 |---|---|---|
-| `synq_authoritive` | `False` | Register queryables; answer rehydration and RPC calls |
-| `synq_publish` | `True` | Publish local changes to the network |
-| `synq_receive` | `True` | Apply incoming changes from the network |
-| `sync_lazy_publish` | `False` | Skip publishing when no subscribers are present |
-| `synq_auto_start` | `True` | Call `sync()` automatically on construction |
+| Python 3.13+ | any process | supported |
+| TypeScript | the browser, as WebAssembly over a WebSocket | new in 1.0; Node isn't supported |
+
+Both speak one wire protocol: per-field puts on Zenoh keys, values as YAML, and each type's schema
+as JSON Schema. A process in a language nobody has written a binding for can still take part,
+because the [protocol](docs/protocol.md) is the whole contract. WASM code that runs on an object is
+in progress, and not documented here yet.
+
+## How it works
+
+Each field of each object is its own Zenoh key expression, `<topic>/<field>`. A write publishes
+that value, and every process following that key applies it in arrival order: no process is a
+referee. The owner is the one that answers queries (a new mirror fetches its whole state from it),
+holds liveliness and runs the remote methods. Values travel typed, so nested dataclasses sync at
+the sub-field level: `robot.gps.latitude` publishes on its own key.
+
+Changes reach your code as signals and callbacks, off the network thread: on the session's executor
+(a thread pool unless you give it one), or on your asyncio loop if the session has a loop. Each
+object's changes arrive one at a time, in order. In the browser they arrive between your own code,
+never during it. See
+[Reacting to changes](https://spiri-robotics.github.io/SpiriSynq/guide/callbacks.html) and
+[Where callbacks run](https://spiri-robotics.github.io/SpiriSynq/guide/callbacks.html#where-callbacks-run).
+
+Every type has an ID that names it on the network, the same ID in every language. A class in a
+package published on PyPI gets one from its package name and version; other classes write one in,
+as `Counter` above does. See
+[Type identity and schemas](https://spiri-robotics.github.io/SpiriSynq/type_identity.html).
+
+## Command line
+
+`synq` (also installed as `spirisynq`) serves and inspects the network, and moves schemas between
+languages:
+
+```console
+synq zenoh serve --listen ws/0.0.0.0:10000      # a peer for browsers to connect to
+synq schema export -o schemas/ myproject.types  # one <Type>.schema.json per declared type
+synq schema generate -l ts -o gen/ schemas/     # TypeScript declarations from those schemas
+```
+
+The CLI tab-completes topics and type names; `synq _complete-server` is the daemon its shell scripts
+talk to. See [the command line](https://spiri-robotics.github.io/SpiriSynq/cli.html).
 
 ## Docs
 
 The full documentation, including the API reference, is at
-https://spiri-robotics.github.io/SpiriSynq/. Each release also attaches it as a PDF.
+https://spiri-robotics.github.io/SpiriSynq/. Each release attaches it as a PDF. `docs-0.x/` in this checkout
+holds the documentation of the Python-only releases before 1.0.
 
 ## Development
 
 ```console
-uv sync          # creates .venv and uv.lock; commit uv.lock
-make check       # what CI runs: lint, tests, docs, the Rust core, the TypeScript package
+nix develop .#rust   # the Rust toolchain, the wasm32 target, node, typescript, vale
+uv sync              # creates .venv and uv.lock; commit uv.lock
+make check           # what CI runs: lint, tests with 100% coverage, docs, Rust, TypeScript
 ```
+
+Tests open one local Zenoh peer on a random TCP port and turn multicast scouting off, so a test run
+never needs a router or the network. `ts/` holds the TypeScript package; `rust/ARCHITECTURE.md`
+records how the core is built.
 
 ## Releasing
 
-1. Move the `## Unreleased` entries in `CHANGES.md` under the new version.
-2. Bump `version` in `pyproject.toml`, then `uv lock`.
+1. Move the `## Unreleased` entries in `CHANGES.md` under the new version, and revise
+   `revisions.yaml` if what the docs say changed.
+2. Set the version in `pyproject.toml` and in `ts/package.json`, then `uv lock`. A pre-release
+   written for Python as `1.0.0rc1` is written for npm as `1.0.0-rc.1`; a tag that doesn't match
+   both fails CI.
 3. Tag `vX.Y.Z` and push the tag. CI then:
-   - publishes the package to PyPI (trusted publishing; the tag must match the version);
+   - builds and smoke-tests every wheel on its own platform, and installs the sdist, before
+     publishing anything to PyPI (trusted publishing);
+   - publishes the npm package with provenance, under `latest`, or under `next` for a pre-release;
    - attaches the docs' controlled PDF to the release.
+
+The npm publish needs one-time setup: an `npm` environment in the repository settings, and a trusted
+publisher for `.github/workflows/npm-publish.yml`.
 
 ## First-time GitHub setup
 
@@ -151,4 +180,5 @@ Generated from [SpiriProjectTemplates](https://github.com/spiri-robotics/SpiriPr
 Pull in template changes with `uvx copier update`.
 
 ## License
+
 Licensed under the MIT License.
