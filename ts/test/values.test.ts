@@ -6,7 +6,7 @@ import { test } from "node:test";
 // fields.js holds the runtime `t`: the one index.js re-exports is typed for declarations, and these
 // tests call the value functions directly.
 import { RpcError, TimeoutError } from "../src/index.js";
-import { defaultOf, parse, stringify, t, topicOf, toJson, unwrap, wrap } from "../src/fields.js";
+import { Field, SchemaBuilder, defaultOf, parse, stringify, t, topicOf, toJson, unwrap, wrap } from "../src/fields.js";
 
 /** A struct with a bytes field and a field that doesn't travel. */
 const Place = {
@@ -151,4 +151,41 @@ test("the errors name what failed", () => {
   const timed = new TimeoutError("nobody answered");
   assert.equal(timed.name, "TimeoutError");
   assert.match(timed.message, /nobody answered/);
+});
+
+/** A struct used as a field of its own, so one value travels inside another. */
+const Inner = {
+  isStruct: true as const,
+  name: "Inner",
+  isFrozen: false,
+  tag: "!Inner",
+  fieldMap: { latitude: t.float(), blob: t.bytes() },
+};
+
+test("a schema says every kind, and leaves out the fields that don't travel", () => {
+  const built = new SchemaBuilder();
+  assert.deepEqual(built.resolve(t.bool()), { type: "boolean" });
+  assert.deepEqual(built.resolve(new Field("any")), {});
+  // A field that skips the sync isn't in `properties` at all, and an optional widens its own type.
+  assert.deepEqual(Object.keys(built.properties({ kept: t.int(), hidden: t.int().skipSync() }, true)), ["kept"]);
+  assert.deepEqual(built.resolve(t.str().optional()), { type: ["string", "null"] });
+  // A struct is a $ref, so `optional` wraps it in an anyOf instead of widening a type.
+  const structField = new Field("struct", Inner as any).optional();
+  const wrappedRef: any = (new SchemaBuilder().resolve(structField) as any).anyOf[0];
+  assert.deepEqual(wrappedRef, { $ref: "#/$defs/Inner" });
+});
+
+test("a struct inside a field has its own defaults and travels as one value", () => {
+  const nested = new Field("struct", Inner);
+  assert.deepEqual(defaultOf(nested), { latitude: 0, blob: new Uint8Array() });
+  const text = wrap({ latitude: 1.5, blob: new Uint8Array([7]) }, nested);
+  const back: any = unwrap(parse(text), nested, () => null);
+  assert.equal(back.latitude, 1.5);
+  assert.deepEqual(back.blob, new Uint8Array([7]));
+});
+
+test("a link in a struct comes back through the reader's own link function", () => {
+  const withLink = { ...Inner, name: "Garage", fieldMap: { spot: t.link(Inner as any) } };
+  const back: any = unwrap({ value: { spot: "some/topic" } }, withLink, (topic, target) => ({ topic, target }));
+  assert.equal(back.spot.topic, "some/topic");
 });

@@ -16,6 +16,7 @@ let batteryId: string;
 let Battery: any;
 let Holder: any;
 let holderSchema: object;
+let wantedStop: () => void;
 
 before(async () => {
   net = await network();
@@ -32,6 +33,10 @@ before(async () => {
       spares: t.list(t.link(Battery)),
       sparesMap: t.map(t.link(Battery)),
       big: t.int64(),
+      where: synq.struct("Where", { id: "7b2f4d68-9a0c-4e2b-b3d5-84f1a6c9e0b7:1" }).fields({
+        spot: t.link(Battery),
+      }),
+      wanted: t.bytes().onDemand(),
     });
   // The schema as plain JSON: an int64 field's default is a bigint, which JSON.stringify refuses.
   holderSchema = JSON.parse(stringify(Holder.schema));
@@ -116,6 +121,7 @@ test("a link field follows to a mirror of its target", async () => {
       device: { link: "py/b1" },
       spares: [{ link: "py/b1" }],
       sparesMap: { first: { link: "py/b1" } },
+    where: { spot: { link: "py/b1" } },
       big: { bigint: "42" },
     },
   });
@@ -129,6 +135,8 @@ test("a link field follows to a mirror of its target", async () => {
   await until(() => !(h.spares[0] instanceof Link) && !(h.sparesMap.first instanceof Link));
   assert.equal(h.spares[0], h.device);
   assert.equal(h.sparesMap.first, h.device);
+  // A link inside a struct follows too.
+  assert.equal(h.where.spot, h.device);
 
   // A Link of one's own follows the same way.
   const resolved = await new Link("py/b1").resolve(Battery);
@@ -303,6 +311,25 @@ test("an object declared the wrong way is refused", async () => {
   await assert.rejects(() => Battery.own("./orphan"), /built from its schema/);
   await assert.rejects(() => Holder.own("./odd", { nosuch: 1 }), /Holder has no field `nosuch`/);
 });
+
+
+
+test("an on-demand field takes no put, and an ordinary one takes no subscribe", async () => {
+  const h = await Holder.own("./wanted", { name: "demand" });
+  // The core gives an on-demand field no publisher: its value comes as samples, which needs hooks.
+  assert.throws(() => {
+    (h as any).wanted = new Uint8Array([1]);
+  }, /on-demand field travels as samples/);
+  // Only a copy that follows a field can ask to be told about it: an owner already knows.
+  await assert.rejects(() => (h as any).synq.subscribe("name"), /only a mirror can do this/);
+  await h.synq.close();
+});
+
+test("a schema the core won't take is named for its type", async () => {
+  const Nope = synq.type("Nope", { id: "not-a-type-id" });
+  await assert.rejects(() => Nope.own("./nope"), /Nope:/);
+});
+
 
 test("a topic starting with ./ needs a base topic", async () => {
   await synq.open({ connect: net.ws, callTimeout: 2000 });

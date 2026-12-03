@@ -444,6 +444,11 @@ class ObjectState {
   set(path: string, value: unknown): void {
     const d = describe(this.def, path);
     if (d === null) throw new TypeError(`${this.def.name} has no field \`${path}\``);
+    if (settingsOf(d).onDemand) {
+      throw new TypeError(
+        `${this.def.name}.${path}: an on-demand field travels as samples its owner sends, and sending a sample needs field hooks: isn't in this version`,
+      );
+    }
     let changed = true;
     if (!settingsOf(d).skipSync) {
       const text = wrap(value, d);
@@ -825,6 +830,8 @@ export async function ownObject(def: TypeDef, topic: string, values: Record<stri
   states.set(state.instance, state);
   state.constructing = true;
   for (const [name, d] of Object.entries(def.parts.fieldMap)) {
+    // An on-demand field gets no put: its owner sends samples for it, which needs field hooks.
+    if (settingsOf(d).onDemand) continue;
     const value = name in values ? values[name] : state.values[name];
     if (value !== undefined) state.set(name, value);
     else void d;

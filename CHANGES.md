@@ -68,6 +68,26 @@
   "Every peer applies every write" in the design document.
 
 ### Fixes
+- **An owner with an on-demand field builds.** The core gives such a field no publisher, so
+  `own()` failed with `no field`; the owner leaves it unset, and writing one says that its value
+  travels as samples, which needs field hooks this version hasn't got. Subscribing from an owner
+  answers `only a mirror can do this`, as the core says.
+- **A TypeScript type with an `int64` default declares itself.** Its schema went out through
+  `JSON.stringify`, which refuses a bigint, so the core never saw the type and every object of it
+  failed. The schema now goes out as SpiriSynq's own JSON text.
+- **An owner's callbacks wait for its first values.** Building an owner published the values it
+  starts with and ran its `onOwner` handlers over them; a Python owner runs none until a write
+  comes. Signals wait too.
+- **An owner with an on-demand field builds.** The core gives such a field no publisher, so
+  `own()` failed with `no field`; the owner leaves it unset, and writing one says that its value
+  travels as samples, which needs field hooks this version hasn't got. Subscribing from an owner
+  answers `only a mirror can do this`, as the core says.
+- **A TypeScript type with an `int64` default declares itself.** Its schema went out through
+  `JSON.stringify`, which refuses a bigint, so the core never saw the type and every object of it
+  failed. The schema now goes out as SpiriSynq's own JSON text.
+- **An owner's callbacks wait for its first values.** Building an owner published the values it
+  starts with and ran its `onOwner` handlers over them; a Python owner runs none until a write
+  comes. Signals wait too.
 - **A schema property that isn't an object reads as a field of anything.** `synq.fromSchema` failed on a
   property written as `true` or `false`, the boolean schemas JSON Schema 2020-12 allows: `TypeError:
   Cannot use 'in' operator to search for 'default' in true`. Python's `hint` reads those as `Any`; the
@@ -146,6 +166,13 @@
   build a type from a schema.
 
 ### Tests
+- **A page and a Python object sync over a real WebSocket.** `ts/test/session.test.ts` opens one
+  session against the peer's Battery: discovery by type id, mirrors typed, schema-supplied and
+  untyped, links followed in a field, a list, a map and a struct, `ObjectNotFound` until an owner
+  appears, 64-bit integers in both directions, liveliness, an owner closed by `await using`, remote
+  methods called from Python (a parameter default, a generator stream, a link argument, an error),
+  the owner's own calls with no wire, and a call that runs out its timeout. An on-demand field takes
+  no put, an ordinary one takes no subscribe from its owner, and a wrong type id is named.
 - **Values and the wire form are tested without a network.** `ts/test/values.test.ts` writes and reads
   defaults of every kind, byte strings marked by where they sit in a value, big integers, sets, maps,
   links as topics, and structs whose skipped fields don't travel. Field hooks and errors now need no

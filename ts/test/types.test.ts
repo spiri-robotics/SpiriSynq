@@ -187,3 +187,26 @@ test("a description that names several kinds reads as a field with no kind", () 
   assert.equal(described(read, "nothing").kind, "any");
   assert.equal(described(read, "deny").kind, "any");
 });
+
+test("a member can't take the name synq, and an optional parameter defaults to null", () => {
+  // Called through `any`: the declared types refuse a member named synq, and a repeated name.
+  const loose = Flags as any;
+  assert.throws(() => loose.fields({ synq: t.int() }), /can't be a member's/);
+  assert.throws(() => loose.remote("plain", { returns: t.int(), run: () => 0 }), /already has a member named `plain`/);
+
+  // A parameter that's optional and has no default says so with a null default, as Python does.
+  const maybe = loose.remote("maybe", { params: { at: t.str().optional() }, returns: t.int(), run: () => 0 });
+  const written = synq.schemaOf(maybe) as any;
+  assert.equal(written["x-remote-methods"].maybe.parameters.properties.at.default, null);
+  assert.deepEqual(written["x-remote-methods"].maybe.parameters.required, []);
+});
+
+test("a plain boolean property reads as a field of true or false", () => {
+  const read = synq.fromSchema({
+    $id: "urn:uuid:4e5f6071-8293-a4b5-c6d7e8f90a1b:1",
+    title: "Switched",
+    type: "object",
+    properties: { on: { type: "boolean" }, note: true },
+  });
+  assert.equal(described(read, "on").kind, "bool");
+});
