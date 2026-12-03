@@ -136,6 +136,9 @@
   build a type from a schema.
 
 ### Tests
+- **Rehydrate runs no callback.** `tests/test_callbacks.py` pins that a mirror's `@on_change.mirror`
+  handler does not run over what rehydrate installs: only values that arrive after the copy follows the field
+  reach the handler. The TypeScript case for the same rule is no longer skipped.
 - **A page behind a serving peer is tested in Rust.** `spirisynq-web/tests/ws_serve.rs` runs the
   `synq zenoh serve` shape natively: a node listening on `ws/` and `tcp/` with multicast scouting off,
   its owner a second node joined over TCP, and the page over a real WebSocket (`tungstenite`, added as a

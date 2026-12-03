@@ -55,6 +55,21 @@ def test_owner_callbacks_run_however_a_field_changes(other):
     wait_for(lambda: mirror.peak_current_a == 40.0)
 
 
+def test_a_mirror_callback_skips_what_rehydrate_installs(other):
+    battery = Battery("battery", synq_authoritive=True)
+    battery.current_a = 12.0
+    mirror = Battery.from_topic("host/battery", session=other)
+    assert mirror.current_a == 12.0
+    # Rehydrate installs state; it isn't a change, so no handler runs over what was just taken.
+    assert mirror.smoothed_current_a == 0.0
+    battery.current_a = 20.0
+    wait_for(lambda: mirror.current_a == 20.0)
+    # Only the value that arrived after the mirror followed the field reaches the handler:
+    # 0.5*0 + 0.5*20.
+    assert mirror.smoothed_current_a == 10.0
+    assert battery.smoothed_current_a == 0.0  # a mirror callback's writes stay its own
+
+
 def test_an_owner_clamp_replaces_a_mirrors_write_everywhere(other):
     battery = Battery("battery", synq_authoritive=True)
     mirror = Battery.from_topic("host/battery", session=other)
