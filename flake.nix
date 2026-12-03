@@ -34,7 +34,7 @@
         rust = nixpkgs.legacyPackages.${system}.mkShell {
           buildInputs = with nixpkgs.legacyPackages.${system}; [
             cargo rustc clippy rustfmt cargo-llvm-cov llvmPackages_23.llvm gnumake uv
-            llvmPackages_23.lld wasm-bindgen-cli nodejs typescript
+            llvmPackages_23.lld wasm-bindgen-cli binaryen nodejs typescript
           ];
         };
 

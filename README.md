@@ -91,6 +91,19 @@ for metadata in session.list_topics(type_filter="Robot"):
 
 The wire format is plain Zenoh with YAML payloads. Any node that implements the [SpiriSynq protocol](docs/protocol.md): three built-in callables, per-field puts, and a JSON Schema describing each object, is a first-class participant. No library required on the other end.
 
+### TypeScript and the browser
+
+TypeScript declares the same objects: `synq.type(...)`, mirrors, and remote calls. The core runs in
+the page as WebAssembly (553 kB) over a real Zenoh client on a WebSocket link, so no router plugin
+and no server-side proxy is involved. The package lives in `ts/` and is not published to npm yet:
+build it from this checkout in `nix develop .#rust`, which has the wasm32 target,
+wasm-bindgen-cli, binaryen, node and typescript.
+
+```console
+nix develop .#rust -c make ts-build   # the wasm core into ts/pkg, then ts/dist with npm run build
+cd ts && npm pack                     # the tarball: dist/src and dist/pkg
+```
+
 ## Key configuration options
 
 | Field | Default | Purpose |
@@ -110,7 +123,7 @@ https://spiri-robotics.github.io/SpiriSynq/. Each release also attaches it as a 
 
 ```console
 uv sync          # creates .venv and uv.lock; commit uv.lock
-make check       # what CI runs: lint, tests, docs
+make check       # what CI runs: lint, tests, docs, the Rust core, the TypeScript package
 ```
 
 ## Releasing

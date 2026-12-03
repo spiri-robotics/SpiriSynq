@@ -9,7 +9,7 @@ import json
 import sys
 import threading
 from collections.abc import Iterator
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, fields
 
 from SpiriSynq.remote_callables import remote_method
 from SpiriSynq.schema import class_from_schema, get_schema
@@ -65,7 +65,9 @@ def plain(value):
     if isinstance(value, SyncableObject):
         return {"object": value.synq_absolute_path}
     if hasattr(value, "__dataclass_fields__"):
-        return {k: plain(getattr(value, k)) for k in value.__dataclass_fields__}
+        # `fields()`, not `__dataclass_fields__`: the pseudo-fields of a syncable class
+        # (`events`, the `synq_` options) are in the latter, and a signal group isn't JSON.
+        return {f.name: plain(getattr(value, f.name)) for f in fields(value)}
     return value
 
 
@@ -105,8 +107,16 @@ def run(op: dict) -> None:
         else:
             obj = cls.from_topic(op["topic"])
         objects[name] = obj
+        def report(field: str):
+            # A field's signal emits (new, old), so take the first value and name the field
+            # itself: a default argument would be filled by the second value instead.
+            def changed(*values: object) -> None:
+                say("changed", [name, field, values[0]])
+
+            return changed
+
         for f in op.get("watch", []):
-            getattr(obj.events, f).connect(lambda value, f=f, name=name: say("changed", [name, f, value]))
+            getattr(obj.events, f).connect(report(f))
         say("done", obj.synq_absolute_path)
     elif kind == "set":
         setattr(objects[op["name"]], op["field"], native(op["value"]))

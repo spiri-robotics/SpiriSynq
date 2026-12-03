@@ -14,6 +14,15 @@
     "dist/src",
     "dist/pkg"
   ],
+  "types": "./dist/src/index.d.ts",
+  "engines": {
+    "node": ">=20"
+  },
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/spiri-robotics/SpiriSynq.git",
+    "directory": "ts"
+  },
   "scripts": {
     "build": "tsc -p . && rm -rf dist/pkg && cp -r pkg dist/pkg",
     "test": "npm run build && node --test --test-concurrency=1 --experimental-test-coverage --test-coverage-include='dist/src/**' 'dist/test/**/*.test.js'"

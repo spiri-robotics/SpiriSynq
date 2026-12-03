@@ -7,3 +7,10 @@ edition = "2024"
 rust-version = "1.96"
 license = "MIT"
 repository = "https://github.com/spiri-robotics/SpiriSynq"
+
+# A page downloads the browser build, so it and its dependencies are size-optimized. Native
+# release builds - the wheels and anything `make rust-test` measures - keep the default profile.
+[profile.wasm]
+inherits = "release"
+opt-level = "z"
+debug = false

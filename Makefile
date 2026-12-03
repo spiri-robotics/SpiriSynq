@@ -6,7 +6,7 @@
 # point at it: make VALE=/path/to/vale lint-docs
 VALE ?= vale
 
-.PHONY: help check lint format test docs docs-serve pdf lint-docs clean rust-lint rust-test interpreters ts-prototype
+.PHONY: help check lint format test docs docs-serve pdf lint-docs clean rust-lint rust-test interpreters ts-prototype ts-build ts-test
 
 help:
 	@echo "make check       lint and test and build docs, as CI does"
@@ -17,13 +17,15 @@ help:
 	@echo "make rust-test   Rust tests, failing below 100% line and function coverage"
 	@echo "make interpreters rebuild the WASM interpreters spirisynq-extism bundles (needs Nix)"
 	@echo "make ts-prototype type-check the TypeScript API's prototype (needs Nix)"
+	@echo "make ts-build    build the browser core into ts/pkg and install ts/'s npm packages (needs Nix)"
+	@echo "make ts-test     build and test the TypeScript package against Python peers (needs Nix)"
 	@echo "make docs        build HTML docs into docs/_build/html"
 	@echo "make docs-serve  build docs and serve them on http://127.0.0.1:8000"
 	@echo "make pdf         build the controlled PDF (needs LaTeX: latexmk, texlive, rsvg-convert)"
 	@echo "make lint-docs   check the docs' prose with Vale"
 	@echo "make clean       remove build output"
 
-check: lint test docs rust-lint rust-test
+check: lint test docs rust-lint rust-test ts-build ts-test
 lint:
 	uv run ruff format --check .
 	uv run ruff check .
@@ -88,6 +90,21 @@ interpreters:
 # The TypeScript API's typing prototype (ts/prototype): the guide's examples against declared
 # types, with `@ts-expect-error` lines that must not compile. TypeScript comes from nixpkgs.
 # Also generates TypeScript modules from fleet.py's schemas, which generated.ts uses.
+# The browser core (rust/spirisynq-web, wasm32) and the TypeScript package that drives it.
+# Run in `nix develop .#rust`, which has the wasm32 target, lld, wasm-bindgen-cli, binaryen,
+# node and typescript. `npm ci` runs only when the lock file changes, so local runs stay quick.
+ts/node_modules/.stamp: ts/package.json ts/package-lock.json
+	cd ts && npm ci && touch node_modules/.stamp
+
+ts-build: ts/node_modules/.stamp
+	cd ts && ./build-core.sh
+
+# The tests drive Python peers and `synq zenoh serve`, so the project environment must be there:
+# serve answers the browser side over a WebSocket and the peers over TCP. No test uses multicast.
+ts-test: ts-build
+	uv sync --locked
+	cd ts && npm test
+
 ts-prototype:
 	cd ts/prototype && rm -rf schemas generated \
 		&& uv run --no-sync synq schema export fleet --out schemas >/dev/null \

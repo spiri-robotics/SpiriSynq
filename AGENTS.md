@@ -20,6 +20,11 @@ with `uv` (`uv.lock` is committed). Generated from the SpiriProjectTemplates cop
   a debug build installed) before running the Python tests, and run them with
   `uv run --no-sync`: a plain `uv run` rebuilds it outside the nix shell, where the Rust
   compiler is too old.
+- The TypeScript package and the browser core: `nix develop .#rust -c make ts-build` builds the wasm
+  core into `ts/pkg` (`ts/build-core.sh`: `cargo build --profile wasm`, `wasm-bindgen`, `wasm-opt -Oz`)
+  and installs `ts/node_modules`; `make ts-test` builds it and runs the package's tests, which drive
+  Python peers through `synq zenoh serve` (WebSocket for the package, TCP for the peers; no multicast).
+  `ts/node_modules/`, `ts/pkg/`, `ts/dist/` are build output; `ts/package-lock.json` is committed.
 - Docs: `make docs` (Sphinx, MyST markdown; warnings are errors; build with `-E` after toctree
   changes), `make pdf` for the controlled PDF, `make lint-docs` for prose (Vale).
   `autodoc_mock_imports` stubs the optional `examples` deps (PIL, cv2, nicegui, imagecodecs), so

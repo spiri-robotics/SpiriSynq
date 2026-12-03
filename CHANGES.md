@@ -99,6 +99,10 @@
 
 ### Improvements
 
+- **The browser build is smaller.** `ts/build-core.sh` builds the core in a `[profile.wasm]`
+  (`inherits = "release"`, `opt-level = "z"`) and then runs `wasm-opt -Oz`: 553,250 bytes, where the
+  release profile alone gave 1,090,808. Native release builds keep the default profile.
+
 - **The TypeScript API is checked to type as specified**: `ts/prototype` declares its types and
   compiles the guide's examples with `tsc --strict` (`make ts-prototype`). Three examples
   changed with what it found: a WASM remote method's code is `.remote`'s third argument; a link
@@ -129,6 +133,14 @@
 
 ### Tests
 
+- **The Python peer of the TypeScript tests reports what happened.** A field's signal emits the new
+  value and the old one, so the peer names the field itself instead of letting the old value fill a
+  default argument, and it walks `dataclasses.fields()` rather than `__dataclass_fields__`, which
+  also holds `events` and the `synq_` options. Two expectations changed: a sub-field write is waited
+  for, because a put answers nothing, and an error raised by a remote method carries the object's
+  topic, as Python's `RpcException` writes it. "callbacks on the owner and on mirrors" is skipped
+  until #084e57d settles whether a mirror callback runs for a value that arrives during rehydrate.
+
 - **`tests/core/test_generate.py`** calls `_core.generate_schemas` itself, for Python and TypeScript.
   The extension module's coverage is measured by `tests/core`, which never imports the command line,
   so `synq schema generate`'s entry point went unmeasured and `make rust-test` failed its 100% gate.
@@ -147,6 +159,12 @@
   the owner nor the mirror, and the test waited ten seconds for a notice that never came.
 
 ### Internal
+
+- **`make check` and CI build and test the TypeScript package.** `make ts-build` puts the wasm core
+  in `ts/pkg` and installs `ts/node_modules`; `make ts-test` runs the package's tests against Python
+  peers; `.github/workflows/typescript.yml` does both, and records the wasm size. `binaryen` joined
+  the flake's rust shell for `wasm-opt`, and `ts/package.json` gained `types`, `engines` and
+  `repository`.
 - **The release is 1.0, and what came before is 0.x.** The docs, the changelog and some code
   comments said "version 2" for this remake and "version 1" for the Python-only releases, v0.1.0
   to v0.6.0. They say 1.0 and 0.x now, and the old docs directory is `docs-0.x/`. The tag of the

@@ -596,6 +596,14 @@ The bindings:
   stream links count a batch's 2-byte length inside the batch size, so the browser keeps each
   batch 2 bytes under it. An integer zid in text is uhlc ID's `Display` form, which is what main
   zenoh sends, and a peer accepts it.
+- The build a page downloads is **553,250 bytes** (measured 2026-12-02 by `ts/build-core.sh`, after
+  wasm-bindgen): `[profile.wasm]` (`inherits = "release"`, `opt-level = "z"`) and then
+  `wasm-opt -Oz`. The same pipeline on the default release profile gives 785,620, and the release
+  profile alone gives 1,090,808. Size-optimizing the profile without `wasm-opt` is *larger* than
+  the release build (1,257,759), because only `wasm-opt` drops the name sections; `strip = true`
+  shrinks it to 644,037 but removes the `target_features` section wasm-bindgen reads, so it isn't
+  used. Native release builds keep the default profile: `[profile.wasm]` is only what
+  `build-core.sh` asks for.
 - `zenoh-link-ws` listens on plain `ws` only, so pages served over https (which must use `wss`)
   need TLS terminated in front of the peer, or `wss` added upstream.
 - Previously considered (zenoh-ts over `zenoh-plugin-remote-api`): it carries no SourceInfo and
