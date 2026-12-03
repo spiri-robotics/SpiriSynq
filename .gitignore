@@ -60,3 +60,9 @@ src/SpiriSynq/_core*.so
 # Written by `make ts-prototype`
 ts/prototype/schemas/
 ts/prototype/generated/
+
+# The TypeScript package: its dependencies, and what `ts/build-core.sh` and `npm run build` write
+ts/node_modules/
+ts/pkg/
+ts/dist/
+*.tsbuildinfo

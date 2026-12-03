@@ -576,12 +576,26 @@ The bindings:
   - Nesting is limited to 128 levels, so hostile input can't overflow the parser's stack.
   - Implemented in `spirisynq-yaml` (2026-11-11).
 
-- The browser runs **zenoh-nostd** (decided 2026-11-11). Main zenoh (0764376, 2026-11-09) has
-  no wasm support. zenoh-nostd (Eclipse; 9e12ae8, 2026-10-27; "early development") already runs
-  in the browser as a client over `ws/`, but its API has only put/subscribe/get/queryable: no
-  liveliness, no matching status, the Interest protocol isn't implemented, and samples expose
-  only key and payload (its protocol crate does encode SourceInfo and attachments). SpiriSynq
-  contribute those upstream; browser mirrors can ship with fields and remote calls first.
+- The browser runs **its own zenoh client** on `zenoh-proto`'s message codec (built 2026-12-01,
+  `spirisynq-web`). Main zenoh (0764376, 2026-11-09) has no wasm support. zenoh-nostd (Eclipse;
+  9e12ae8, 2026-10-27; "early development") runs in the browser as a client over `ws/`, but its
+  API has only put/subscribe/get/queryable: no liveliness, no matching status, the Interest
+  protocol isn't implemented, and samples expose only key and payload (its protocol crate does
+  encode SourceInfo and attachments). Its transport, `zenoh-sansio`, also drops a message larger
+  than one batch and reassembles no fragments; a raw field of a few hundred kilobytes needs both.
+  So `link.rs` drives zenoh-proto's frames itself: the InitSyn/OpenAck handshake, fragments in
+  both directions, keep-alives and the lease. `client.rs` carries out `spirisynq_core::Command`s
+  as Declare/Interest/Push/Request/Response and turns messages back into `Event`s; liveliness is
+  an interest in tokens (`CurrentFuture`), matching is an interest in subscribers, puts carry
+  SourceInfo, and gets add zenoh's own `_anyke` when replies may be on any key. `encoding.rs`
+  holds zenoh's encoding id table. No upstream change was needed: zenoh-proto already encodes
+  tokens, interests, SourceInfo and attachments. What is not built: QoS is not negotiated, so a
+  browser uses one priority lane.
+- Two measurements from that link: zenoh-proto's `FrameHeader::z_len` under-reports a frame, so
+  encoding writes into a growing buffer and takes the length from what it wrote; and zenoh's
+  stream links count a batch's 2-byte length inside the batch size, so the browser keeps each
+  batch 2 bytes under it. An integer zid in text is uhlc ID's `Display` form, which is what main
+  zenoh sends, and a peer accepts it.
 - `zenoh-link-ws` listens on plain `ws` only, so pages served over https (which must use `wss`)
   need TLS terminated in front of the peer, or `wss` added upstream.
 - Previously considered (zenoh-ts over `zenoh-plugin-remote-api`): it carries no SourceInfo and
@@ -652,7 +666,7 @@ A Cargo workspace in `rust/`. Lower crates know nothing about the ones above the
 | `spirisynq-extism` | `WasmHost` over Extism 1.41 (wasmtime 49), with the bundled interpreters (see "The bundled interpreters"). Needs Rust 1.96 or newer, so the whole workspace does. | native |
 | `spirisynq-python` | PyO3 extension module `SpiriSynq._core`; the Python package in `src/SpiriSynq/` builds the user API on it. See "The Python extension module" below. | native |
 | `spirisynq-c` | The C ABI and its cbindgen header. The header-only C++ wrapper lives beside it in `rust/spirisynq-c/cpp/`. | native |
-| `spirisynq-web` | The browser build: `Transport` over zenoh-nostd's `ws/` link, `WasmHost` over the browser's own WebAssembly engine, and the JS API (wasm-bindgen). | browser |
+| `spirisynq-web` | The browser build: a zenoh client link (`link.rs`) and session (`client.rs`, with zenoh's encoding table in `encoding.rs`) over `zenoh-proto`'s codec, the core behind them (`runtime.rs`), and the JSON boundary a page reads (`bridge.rs`, `js.rs` through wasm-bindgen). Platform-neutral and sans-I/O: its own tests run natively over TCP. | browser |
 
 - **Shared memory** (zenoh's experimental SHM transport), between processes on one machine,
   measured with zenoh 1.10:

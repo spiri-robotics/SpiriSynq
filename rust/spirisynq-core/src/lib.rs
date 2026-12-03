@@ -34,4 +34,4 @@ pub use transport::{
     Bytes, Command, EntityId, Event, Payload, Priority, Qos, QosOverride, QueryId, RequestId,
     Sample, Source, Zid,
 };
-pub use wasm::{CallJob, Frame, NextReply, Replies, WasmHost, WasmJob};
+pub use wasm::{CallJob, Frame, NextReply, Replies, WasmHost, WasmJob, from_json, to_json};

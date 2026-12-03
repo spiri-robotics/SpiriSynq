@@ -1,6 +1,6 @@
 [workspace]
 resolver = "3"
-members = ["spirisynq-core", "spirisynq-extism", "spirisynq-python", "spirisynq-schema", "spirisynq-yaml", "spirisynq-zenoh"]
+members = ["spirisynq-core", "spirisynq-extism", "spirisynq-python", "spirisynq-schema", "spirisynq-web", "spirisynq-yaml", "spirisynq-zenoh"]
 
 [workspace.package]
 edition = "2024"

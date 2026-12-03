@@ -821,6 +821,27 @@ fn marked(value: &Value, at: &mut Path, marks: &mut Marks) -> Result<Json, Strin
     })
 }
 
+/// A value as code sees it: JSON, and its marks, if it has any (`{"bytes": [...], "int_keys":
+/// [...]}`). Bindings in languages without YAML's kinds of values (JavaScript) take values this
+/// way too, so they read them as code does.
+pub fn to_json(value: &Value) -> Result<(Json, Option<Json>), String> {
+    let mut marks = Marks::default();
+    let json = marked(value, &mut Vec::new(), &mut marks)?;
+    Ok((json, marks.to_json()))
+}
+
+/// JSON read back as a value, as code's results are: guided by `schema`, one of `type_schema`'s
+/// (it may refer to the type's `$defs`), and by `marks`, as [`to_json`] gives them.
+pub fn from_json(
+    json: Json,
+    marks: Option<Json>,
+    schema: &Value,
+    type_schema: &TypeSchema,
+) -> Result<Value, String> {
+    let marks = marks.map(Marks::from_json).transpose()?.unwrap_or_default();
+    Shape::new(type_schema, false).value(json, schema, BUDGET, &marks)
+}
+
 /// How many `$ref`s and `anyOf`s reading one value may follow without going deeper into the
 /// value: a schema that refers to itself stops guiding instead of looping.
 const BUDGET: usize = 64;

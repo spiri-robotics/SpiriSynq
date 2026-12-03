@@ -28,10 +28,13 @@
 
       devShells.${system} = {
         # The Rust core: toolchain, coverage and LLVM tools matching rustc's LLVM. `make
-        # rust-test` runs in it: `nix develop .#rust -c make rust-test`.
+        # rust-test` runs in it: `nix develop .#rust -c make rust-test`. lld links the browser
+        # build (wasm32), wasm-bindgen-cli (matching spirisynq-web's wasm-bindgen) generates its
+        # JavaScript glue, and Node runs the TypeScript package's tests.
         rust = nixpkgs.legacyPackages.${system}.mkShell {
           buildInputs = with nixpkgs.legacyPackages.${system}; [
             cargo rustc clippy rustfmt cargo-llvm-cov llvmPackages_23.llvm gnumake uv
+            llvmPackages_23.lld wasm-bindgen-cli nodejs typescript
           ];
         };
 

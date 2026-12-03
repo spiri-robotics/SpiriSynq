@@ -42,6 +42,17 @@
   (`ws/0.0.0.0:10000`; `--listen` for others, `--config` for zenoh's configuration). It finds
   the rest of the network as any SpiriSynq process does, and routes for its browsers.
   `_core.Node` takes `listen=` to replace where a configuration listens.
+- **The browser core: `spirisynq-web`.** The engine runs in a page, compiled to wasm32, over a
+  zenoh client written for it: `link.rs` speaks real zenoh frames on `zenoh-proto`'s codec (the
+  InitSyn/OpenAck handshake, fragments both ways, keep-alives and a lease), and `client.rs` carries
+  out the core's commands as Declare/Interest/Push/Request/Response, with liveliness tokens,
+  matching status and SourceInfo. zenoh-nostd's own transport drops what doesn't fit one batch, so
+  it isn't used. `bridge.rs` is what JavaScript reads: JSON text and numbers in, JSON notices out,
+  values as `{"value": ..., "marks": ...}` read against the schema with the core's `from_json`
+  (now public, beside `to_json`). Its tests run natively: 13 against a real zenoh peer over TCP,
+  and a fake peer for the link protocol. The TypeScript package that drives it (`ts/src`,
+  `ts/test`, `ts/build-core.sh`) is committed with it; `ts/pkg` and `ts/node_modules` are build
+  output and aren't.
 - **A slow handler skips to the latest value.** A field's change waiting for its object's
   handlers is dropped when a newer one for that field arrives, so handlers that can't keep up
   see the latest value, in order, instead of falling further behind. Remote calls, liveliness,
