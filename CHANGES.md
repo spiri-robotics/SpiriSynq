@@ -211,9 +211,10 @@
   panicked there in every run of `rust.yml`. They ask again for half a minute, and the docstring now
   names that third reason for `None`.
 
-- **A completion failure says what the shell had.** The two bash cases that pass on this machine and
-  fail on a GitHub runner now print the shell's version, its `complete -p synq` answer and its
-  readline word-breaking settings beside the screen, so the difference is in the log to read.
+- **A completion failure says how the runner's shell cut the line.** The two bash cases that pass on
+  this machine and fail on a GitHub runner now print the shell's version, its compspec, its readline
+  settings and what `COMP_WORDBREAKS` was while completing - the last is what decides whether a
+  topic stays one word - beside the screen, so the difference is in the log to read.
 
 - **A box with no shared memory says where it stands.** `shm.rs` panicked on GitHub runners, where
   zenoh's provider never finished opening, as if the feature were broken. It now reads

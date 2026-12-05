@@ -594,11 +594,13 @@ def rc_head(prompt: str, bin_dir: Path) -> str:
     return f"PS1='{prompt} '\nPATH={bin_dir}:$PATH\n"
 
 
-def run_shell(shell: str, tmp_path: Path, env: dict, bin_dir: Path, keys: str) -> str:
+def run_shell(
+    shell: str, tmp_path: Path, env: dict, bin_dir: Path, keys: str, extra_rc: str = ""
+) -> str:
     env = {**env, "HOME": str(tmp_path), "TERM": "xterm", "ZDOTDIR": str(tmp_path)}
     if shell == "bash":
         rc = tmp_path / "bashrc"
-        rc.write_text(rc_head("$", bin_dir) + completion.script("bash"))
+        rc.write_text(rc_head("$", bin_dir) + completion.script("bash") + extra_rc)
         return type_into(["bash", "--noprofile", "--rcfile", str(rc), "-i"], env, keys)
     fpath = tmp_path / "zfunc"
     fpath.mkdir()
@@ -613,17 +615,32 @@ def completion_setup(shell: str, tmp_path: Path, env: dict, bin_dir: Path) -> st
     """What the shell the test started has actually registered for ``synq``, as text.
 
     Two bash cases pass on this machine and fail on a GitHub runner with screens that look alike
-    but not the same. A failure now says what the runner's shell had registered, and its version, so
-    the difference is in the log rather than guessed at.
+    but not the same. A failure now says what the runner's shell had registered, its version, and
+    how it cut a topic into words at completion time, so the difference is in the log rather than
+    guessed at.
     """
+    if shell != "bash":
+        return run_shell(
+            shell,
+            tmp_path,
+            env,
+            bin_dir,
+            "echo VERSION=$ZSH_VERSION; which _synq; print -r -- $COLUMNS\n",
+        )
     probe = (
-        "echo VERSION=$BASH_VERSION; complete -p synq; type _synq_complete; "
+        "echo VERSION=$BASH_VERSION; complete -p synq; type _synq_completion; "
         "bind -v | grep -E 'word-break|skip-completed|completion-map'; "
         "locale 2>/dev/null | head -2\n"
-        if shell == "bash"
-        else "echo VERSION=$ZSH_VERSION; which _synq; print -r -- $COLUMNS\n"
+        # Bash splits the line into words for a completion by `COMP_WORDBREAKS`, and the system rc
+        # files (which run before ours) may set it. This prints what our own function would see.
+        "dbg host/ro\t"
     )
-    return run_shell(shell, tmp_path, env, bin_dir, probe)
+    rc = (
+        "_probe() { printf 'WB=[%s] WORDS=[%s] CWORD=[%s] LINE=[%s] PT=%s\\n' "
+        '"$COMP_WORDBREAKS" "${COMP_WORDS[*]}" "$COMP_CWORD" "$COMP_LINE" "$COMP_POINT" >&2; }\n'
+        "complete -F _probe dbg\n"
+    )
+    return run_shell(shell, tmp_path, env, bin_dir, probe, extra_rc=rc)
 
 
 def bin_with(tmp_path: Path, body: str) -> Path:
