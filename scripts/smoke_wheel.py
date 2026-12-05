@@ -11,12 +11,14 @@ test suite uses). Run it with the wheel installed:
 It prints one line per check and exits non-zero, naming what failed.
 """
 
+import os
 import shutil
 import subprocess
 import sys
 import time
 from dataclasses import dataclass, field
 from importlib.metadata import PackageNotFoundError, version
+from pathlib import Path
 from typing import Any
 
 OWNER_TOPIC = "smoke-owner"
@@ -43,9 +45,14 @@ def check_import() -> None:
 
 def check_cli() -> None:
     """The console script runs and prints its usage."""
-    script = shutil.which("synq")
+    # A wheel puts its scripts beside the interpreter it installed for. An unactivated venv keeps
+    # that directory off PATH, so look there first, then in PATH.
+    beside = Path(sys.executable).parent / ("synq.exe" if os.name == "nt" else "synq")
+    script = str(beside) if beside.exists() else shutil.which("synq")
     if script is None:
-        raise SystemExit("no `synq` on PATH: the wheel's entry points didn't install")
+        raise SystemExit(
+            "no `synq` beside the interpreter or on PATH: the wheel's entry points didn't install"
+        )
     got = subprocess.run([script, "--help"], capture_output=True, text=True, timeout=60)
     if got.returncode != 0 or "Usage" not in got.stdout:
         raise SystemExit(f"`synq --help` failed ({got.returncode}): {got.stdout} {got.stderr}")

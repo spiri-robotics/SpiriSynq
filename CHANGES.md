@@ -187,6 +187,11 @@
   before its subscribers are known.
 ### Internal
 
+- **The wheel smoke test runs where CI puts it.** It takes the `synq` script beside the interpreter
+  it is running on (an unactivated venv keeps its scripts off PATH), and the smoke steps name the
+  wheel files maturin writes (`manylinux2014_x86_64.manylinux_2_17_x86_64`) and run with bash on
+  every platform. All four smoke jobs failed on these three things, not on a broken wheel.
+
 - **The package's own compiler.** `ts/package.json` dev-dependency `typescript` (7.0.2), the version
   the Nix shell carries. CI ran `tsc` from nowhere and the package job stopped before its tests; a
   machine with no global TypeScript now gets the same compiler as one that has it.
@@ -214,7 +219,7 @@
   to v0.6.0. They say 1.0 and 0.x now, and the old docs directory is `docs-0.x/`. The tag of the
   1.0.0rc1 release keeps its own name; only the prose changes.
 
-## 1.0.0rc1## 1.0.0rc1## 1.0.0rc1## 1.0.0rc1## 1.0.0rc1
+## 1.0.0rc1## 1.0.0rc1## 1.0.0rc1## 1.0.0rc1## 1.0.0rc1## 1.0.0rc1
 
 ### Features
 

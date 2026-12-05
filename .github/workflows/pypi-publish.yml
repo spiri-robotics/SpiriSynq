@@ -143,12 +143,14 @@ jobs:
           - name: linux-x86_64-manylinux2014
             artifact: wheels-linux-x86_64-2014
             runs_on: ubuntu-latest
-            wheel: dist/spirisynq-*abi3-manylinux2014_x86_64.whl
+            # maturin writes both manylinux tags, oldest first: the file ends
+            # `manylinux2014_x86_64.manylinux_2_17_x86_64.whl`.
+            wheel: dist/spirisynq-*abi3-manylinux2014_x86_64*.whl
           - name: linux-aarch64-manylinux2014
             # An arm64 Linux runner: the aarch64 wheel runs on the cpu it was built for.
             artifact: wheels-linux-aarch64-2014
             runs_on: ubuntu-24.04-arm
-            wheel: dist/spirisynq-*abi3-manylinux2014_aarch64.whl
+            wheel: dist/spirisynq-*abi3-manylinux2014_aarch64*.whl
           - name: macos-aarch64
             artifact: wheels-macos-aarch64-apple-darwin
             runs_on: macos-latest
@@ -171,12 +173,14 @@ jobs:
           name: ${{ matrix.artifact }}
           path: dist/
       - name: Install the wheel into a clean Python 3.13
+        shell: bash
         run: |
-          python3 -m venv smoke-venv
+          python -m venv smoke-venv
           "$python" -m pip install --upgrade pip
           "$python" -m pip install ${{ matrix.wheel }}
       - name: Use it
-        run: ${{ env.python }} scripts/smoke_wheel.py
+        shell: bash
+        run: "$python" scripts/smoke_wheel.py
 
   # The musllinux wheel needs a musl system, which no GitHub runner is. quay.io/pypa/musllinux_1_2_*
   # is the image wheels are built for: it has CPython 3.13 built against musl, so glibc is nowhere
@@ -220,7 +224,7 @@ jobs:
           path: dist/
       - name: Build from the sdist and use it
         run: |
-          python3 -m venv smoke-venv
+          python -m venv smoke-venv
           smoke-venv/bin/python -m pip install wheel
           smoke-venv/bin/python -m pip install dist/*.tar.gz
           smoke-venv/bin/python scripts/smoke_wheel.py
