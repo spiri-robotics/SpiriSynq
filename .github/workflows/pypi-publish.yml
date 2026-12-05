@@ -180,7 +180,8 @@ jobs:
           "$python" -m pip install ${{ matrix.wheel }}
       - name: Use it
         shell: bash
-        run: "$python" scripts/smoke_wheel.py
+        run: |
+          "$python" scripts/smoke_wheel.py
 
   # The musllinux wheel needs a musl system, which no GitHub runner is. quay.io/pypa/musllinux_1_2_*
   # is the image wheels are built for: it has CPython 3.13 built against musl, so glibc is nowhere

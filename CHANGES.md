@@ -115,6 +115,9 @@
   object: entered without a block it leaves the session the default, and `with` still restores
   what was there before.
 
+- **`pypi-publish.yml` parses again.** The smoke step's `run:` value began with a quote, which YAML
+  refuses, so every run of that workflow stopped before a job started and reported a workflow-file
+  issue. It is a block scalar now, and all seven workflow files parse.
 ### Improvements
 
 - **A TypeScript type names its own id.** `typeId` is part of what a type is, so a page can
