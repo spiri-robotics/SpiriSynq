@@ -214,6 +214,11 @@
 - **A completion failure says what the shell had.** The two bash cases that pass on this machine and
   fail on a GitHub runner now print the shell's version, its `complete -p synq` answer and its
   readline word-breaking settings beside the screen, so the difference is in the log to read.
+
+- **A box with no shared memory says which state it is in.** `shm.rs` panicked on GitHub runners,
+  where zenoh's provider never finished opening, as if the feature were broken. It now reads
+  `Node::shm_state` (new): a box that has none to give prints why and stops, and only a provider
+  that says `ready` and hands over nothing is a fault.
 ### Internal
 
 - **The wheel smoke test runs where CI puts it.** It takes the `synq` script beside the interpreter

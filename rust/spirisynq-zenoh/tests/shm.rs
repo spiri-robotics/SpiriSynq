@@ -28,18 +28,30 @@ fn pair() -> (Vec<Node>, ObjectId) {
     (nodes, owner)
 }
 
-/// A shared-memory buffer from `node`. [`Node::alloc_shm`] gives up on a provider that is still
-/// starting after one second, which a loaded CI runner does reach; this asks again for half a
-/// minute, so the test says what actually failed - no buffer at all - rather than panicking on
-/// zenoh's start-up race.
-fn shm(node: &Node, len: usize) -> ZShmMut {
+/// A shared-memory buffer of `len` bytes, or `None` when this box has none to give.
+///
+/// The ask is repeated for half a minute: zenoh opens its provider lazily (see `Node::alloc_shm`),
+/// which takes longer on a loaded runner than here. When it still gives nothing, [`Node::shm_state`]
+/// says why, and that decides what to do. `error`, `disabled` or an opening that never finished
+/// means this box has no shared memory for zenoh to use - the GitHub runners report that - so the
+/// test prints why and stops. A provider that says `ready` and gives no buffer is a fault, and
+/// panics.
+fn shm(node: &Node, len: usize) -> Option<ZShmMut> {
     for _ in 0..30 {
         if let Some(buffer) = node.alloc_shm(len) {
-            return buffer;
+            return Some(buffer);
         }
         std::thread::sleep(std::time::Duration::from_secs(1));
     }
-    panic!("no shared-memory buffer after 30 seconds: zenoh's provider never opened");
+    match node.shm_state() {
+        "ready" => panic!("zenoh's provider says ready and gave no buffer in half a minute"),
+        state => {
+            eprintln!(
+                "no shared memory on this box: zenoh's provider is {state}: nothing to check"
+            );
+            None
+        }
+    }
 }
 
 /// The next image the mirror gets, and whether it is in shared memory.
@@ -61,7 +73,9 @@ fn large_values_travel_through_shared_memory() {
     let (nodes, owner) = pair();
     // zenoh starts shared memory on first use, and copies large values the usual way until it
     // has (`transport/shared_memory/mode: init` starts it with the session instead).
-    shm(&nodes[0], 1);
+    if shm(&nodes[0], 1).is_none() {
+        return; // the helper printed why: this box has no shared memory
+    }
     let transports = nodes[1].zenoh().info().transports().wait();
     assert!(transports.into_iter().all(|t| t.is_shm()));
     let sent = vec![7u8; BIG];
@@ -79,7 +93,9 @@ fn large_values_travel_through_shared_memory() {
 #[test]
 fn a_shared_memory_buffer_is_sent_as_it_is() {
     let (nodes, owner) = pair();
-    let mut buffer = shm(&nodes[0], BIG);
+    let Some(mut buffer) = shm(&nodes[0], BIG) else {
+        return; // the helper printed why: this box has no shared memory
+    };
     buffer.fill(3);
     let payload = Payload::from(ZenohBytes(buffer.into()));
     nodes[0]

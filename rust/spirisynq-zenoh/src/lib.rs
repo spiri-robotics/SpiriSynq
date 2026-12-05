@@ -108,14 +108,15 @@ impl Node {
     }
 
     /// A shared-memory buffer of `len` bytes, to write a payload into and send as a
-    /// [`ZenohBytes`] without copying it. `None` when shared memory is turned off in the zenoh
-    /// config, when none is left, or when zenoh's provider has not opened within one second. The
+    /// [`ZenohBytes`] without copying it. `None` when this box has no shared memory for zenoh to
+    /// use, when none is left, or when zenoh's provider has not opened within one second. The
     /// first two do not change; the third does, so a caller that needs a buffer asks again.
+    /// [`Node::shm_state`] says which of the three it was.
     pub fn alloc_shm(&self, len: usize) -> Option<ZShmMut> {
-        // zenoh starts its provider on first use. Waiting on one that is still starting would
-        // take the one message saying it's ready (zenoh 1.10), so the session would never record
-        // it, and would drop it, freeing every buffer from it, with the last handle. Each call
-        // here checks without taking it, so poll for up to a second instead.
+        // zenoh opens its provider lazily, on first use, and 1.10 lets a caller wait for that
+        // (zenoh.io/blog/2026-08-17-zenoh-1.10). This waits with a bound instead: a box with no
+        // shared memory to give never finishes opening, and the binding must answer rather than
+        // hang there. Each check here leaves zenoh's own state alone, so asking again works.
         let mut state = self.zenoh.get_shm_provider();
         for _ in 0..1000 {
             if !matches!(state, ShmProviderState::Initializing(_)) {
@@ -125,6 +126,19 @@ impl Node {
             state = self.zenoh.get_shm_provider();
         }
         state.into_option()?.alloc(len).wait().ok()
+    }
+
+    /// Why [`Node::alloc_shm`] answered as it did: `ready`, `initializing`, `disabled` or `error`.
+    /// No shared memory on the box - no `/dev/shm` zenoh can write, for instance - is `error` or
+    /// `disabled`, and asking again will not change either. A CI runner reported `initializing` for
+    /// half a minute, which is zenoh's own opening still going, or never finishing there.
+    pub fn shm_state(&self) -> &'static str {
+        match self.zenoh.get_shm_provider() {
+            ShmProviderState::Ready(_) => "ready",
+            ShmProviderState::Initializing(_) => "initializing",
+            ShmProviderState::Disabled => "disabled",
+            ShmProviderState::Error => "error",
+        }
     }
 
     /// Stop the engine and close the zenoh session. Dropping the node does the same.
