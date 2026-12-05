@@ -12,6 +12,8 @@ import time
 from collections.abc import Iterator
 from dataclasses import dataclass, field, fields
 
+from inventory import Crate, Depot, Rack
+
 from SpiriSynq import _core
 from SpiriSynq.link import Link
 from SpiriSynq.remote_callables import remote_method
@@ -55,7 +57,8 @@ class Battery(SyncableObject):
         time.sleep(seconds)
 
 
-TYPES = {"Battery": Battery}
+# The inventory types are owned by name, so their methods have Python code behind them.
+TYPES = {"Battery": Battery, "Crate": Crate, "Depot": Depot, "Rack": Rack}
 objects: dict[str, SyncableObject] = {}
 watchers: dict[str, object] = {}
 node: object | None = None  # the session's zenoh node, for watches

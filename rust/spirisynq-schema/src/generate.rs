@@ -859,9 +859,11 @@ mod typescript {
             let mut links = String::new();
             for id in &t.links {
                 let other = &types[ids[id.as_str()]];
+                // The extension is part of the specifier: a module read by Node's ESM, or by
+                // `--moduleResolution nodenext`, resolves nothing without it.
                 writeln!(
                     imports,
-                    "import {{ {} }} from \"./{}\";",
+                    "import {{ {} }} from \"./{}.js\";",
                     other.name, other.name
                 )
                 .unwrap();

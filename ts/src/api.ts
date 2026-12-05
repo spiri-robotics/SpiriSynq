@@ -126,6 +126,9 @@ interface RemoteSpec<S, P extends FieldMap, R> {
 
 export interface AnyType {
   readonly [INSTANCE]: object;
+
+  /** The type's identity, `<uuid>:<version>`: how a schema and the wire name it. */
+  readonly typeId: string;
 }
 declare const INSTANCE: unique symbol;
 export type Instance<Ty extends AnyType> = Ty[typeof INSTANCE];

@@ -68,6 +68,10 @@
   "Every peer applies every write" in the design document.
 
 ### Fixes
+
+- **A generated TypeScript module imports its neighbours by a path Node can read.**
+  `synq schema generate --lang ts` writes `from "./Other.js"`. Without the extension, Node's ESM
+  and `--moduleResolution nodenext` resolve nothing.
 - **A TypeScript owner puts a write it received once.** An owner sent every value that reached it back
   out again, so one change sounded twice on its key. It applies what arrives in place; what its own
   callbacks change is published, as before.
@@ -107,6 +111,9 @@
   what was there before.
 
 ### Improvements
+
+- **A TypeScript type names its own id.** `typeId` is part of what a type is, so a page can
+  compare what discovery answers with the type it searched for.
 - The README describes this release: pip and npm install, one owner and mirror sample per language, both checked against the code.
 
 - **The browser build is smaller.** `ts/build-core.sh` builds the core in a `[profile.wasm]`
@@ -142,6 +149,14 @@
   build a type from a schema.
 
 ### Tests
+
+- **Modules built from schemas run against Python.** `ts/test/generated.test.ts` mirrors and owns
+  the inventory types of `ts/test/peers/inventory.py` over a real WebSocket: fields both ways, a
+  link followed with the module it imports, a method whose key comes from a parameter, and a
+  stream. A type whose methods have no code can't be owned, in either language.
+- **Discovery is tested against Python's objects.** `ts/test/discovery.test.ts` finds topics by
+  type, by a type one extends, and by prefix; an object that stopped answering drops out, and a
+  mirror adds no entry of its own.
 - **A copy says what it can't read.** session.test.ts puts a sample in another encoding and one that won't parse: the copy names
   the field, gives its reason and keeps the value it had.
 - **Two links in one list follow their own owners.** Each link in a list follows its own owner, so two entries of one type don't share a mirror.

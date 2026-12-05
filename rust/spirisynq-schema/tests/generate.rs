@@ -359,11 +359,11 @@ fn links_import_the_types_linked_to() {
     assert_eq!(paths, ["Camera.ts", "Rover.ts"]);
     let rover = file(&generated, "Rover.ts");
     assert!(rover.starts_with("// Rover, built from Rover.schema.json by `schema generate`"));
-    assert!(
-        rover.contains(
-            "import { synq } from \"spirisynq\";\nimport { Camera } from \"./Camera\";\n"
-        )
-    );
+    // A relative import needs its `.js`: Node's ESM and `--moduleResolution nodenext` resolve
+    // nothing without it, which is how these modules are read.
+    assert!(rover.contains(
+        "import { synq } from \"spirisynq\";\nimport { Camera } from \"./Camera.js\";\n"
+    ));
     assert!(rover.contains("export const schema = $schema:"), "{rover}"); // the text as it is
     assert!(
         rover.contains(&format!("    \"{}\": () => Camera,\n", id(2))),

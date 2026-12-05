@@ -210,3 +210,27 @@ test("a plain boolean property reads as a field of true or false", () => {
   });
   assert.equal(described(read, "on").kind, "bool");
 });
+
+test("a name or a setting this version doesn't know still reads", () => {
+  const read = synq.fromSchema({
+    $id: "urn:uuid:5b7d3f60-8c1a-4e92-b6d4-2f0a7c5e91b9:1",
+    title: "Odd",
+    type: "object",
+    properties: {
+      normal: { type: "integer", default: 1 },
+      "@video": { type: "string", "x-yaml-tag": "!!binary" },
+      wobble: { type: "string", default: "", "x-wobble": 3, "x-whatever": { a: 1 } },
+    },
+    "x-nope": 7,
+  });
+
+  // An on-demand field's `@` belongs to its key, not to the member's name: Python names that
+  // field `video` too, since no language can write a member called `@video`.
+  assert.equal(described(read, "video").kind, "bytes");
+  const written = synq.schemaOf(read) as any;
+  assert.deepEqual(Object.keys(written.properties), ["normal", "@video", "wobble"]);
+
+  // What the reader doesn't know travels through unchanged instead of failing or being dropped.
+  assert.equal(written["x-nope"], 7);
+  assert.deepEqual(written.properties.wobble["x-whatever"], { a: 1 });
+});
