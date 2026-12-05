@@ -614,7 +614,7 @@ The bindings:
   against zenoh-nostd's `zenoh-sansio` transport, and that code never reached a commit: the first
   commit for `spirisynq-web` is the working client, so there is nothing to bisect (measured 2026-12-03
   with `git log -- rust/spirisynq-web`). The recorded shortfall above—the `zenoh-sansio` drops a message
-  larger than one batch and reassembles no fragments — stays the leading explanation, because the
+  larger than one batch and reassembles no fragments—stays the leading explanation, because the
   symptom was liveliness tokens and rehydrate replies missing while single puts got through.
   What is pinned instead is the shape, natively: `spirisynq-web/tests/ws_serve.rs` runs a node listening
   on `ws/` and `tcp/` with multicast scouting off (what `synq zenoh serve` is), its owner a second node
