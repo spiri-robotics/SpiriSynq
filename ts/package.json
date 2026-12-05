@@ -29,6 +29,7 @@
     "test": "npm run build && npm run fixtures:check && node --test --test-concurrency=1 --experimental-test-coverage --test-coverage-include='dist/src/**' 'dist/test/**/*.test.js'"
   },
   "devDependencies": {
-    "@types/node": "24.19.4"
+    "@types/node": "24.19.4",
+    "typescript": "7.0.2"
   }
 }

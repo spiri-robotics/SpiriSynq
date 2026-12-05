@@ -182,6 +182,10 @@
   before its subscribers are known.
 ### Internal
 
+- **The package's own compiler.** `ts/package.json` dev-dependency `typescript` (7.0.2), the version
+  the Nix shell carries. CI ran `tsc` from nowhere and the package job stopped before its tests; a
+  machine with no global TypeScript now gets the same compiler as one that has it.
+
 - **Words the style checker didn't know.** `glibc`, `musl` and `uhlc` join the Spiri vocabulary;
   the architecture notes say "a method that has a placeholder" and "liveliness", and write one em
   dash without spaces, which is how this project sets them.
@@ -205,7 +209,7 @@
   to v0.6.0. They say 1.0 and 0.x now, and the old docs directory is `docs-0.x/`. The tag of the
   1.0.0rc1 release keeps its own name; only the prose changes.
 
-## 1.0.0rc1## 1.0.0rc1## 1.0.0rc1
+## 1.0.0rc1## 1.0.0rc1## 1.0.0rc1## 1.0.0rc1
 
 ### Features
 
