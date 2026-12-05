@@ -215,10 +215,12 @@
   fail on a GitHub runner now print the shell's version, its `complete -p synq` answer and its
   readline word-breaking settings beside the screen, so the difference is in the log to read.
 
-- **A box with no shared memory says which state it is in.** `shm.rs` panicked on GitHub runners,
-  where zenoh's provider never finished opening, as if the feature were broken. It now reads
-  `Node::shm_state` (new): a box that has none to give prints why and stops, and only a provider
-  that says `ready` and hands over nothing is a fault.
+- **A box with no shared memory says where it stands.** `shm.rs` panicked on GitHub runners, where
+  zenoh's provider never finished opening, as if the feature were broken. It now reads
+  `Node::shm_state` (new), which answers in zenoh's own words (`Ready(..)`, `Disabled`, `Error`,
+  `Initializing(..)`): a box with none to give prints why and stops, and only a provider saying
+  `Ready(..)` that hands over nothing is a fault. Sending a payload already in zenoh's container is
+  tested on its own, without shared memory, so what it covers is covered on every box.
 ### Internal
 
 - **The wheel smoke test runs where CI puts it.** It takes the `synq` script beside the interpreter

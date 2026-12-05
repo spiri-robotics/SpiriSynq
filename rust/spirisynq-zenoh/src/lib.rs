@@ -128,17 +128,12 @@ impl Node {
         state.into_option()?.alloc(len).wait().ok()
     }
 
-    /// Why [`Node::alloc_shm`] answered as it did: `ready`, `initializing`, `disabled` or `error`.
-    /// No shared memory on the box - no `/dev/shm` zenoh can write, for instance - is `error` or
-    /// `disabled`, and asking again will not change either. A CI runner reported `initializing` for
-    /// half a minute, which is zenoh's own opening still going, or never finishing there.
-    pub fn shm_state(&self) -> &'static str {
-        match self.zenoh.get_shm_provider() {
-            ShmProviderState::Ready(_) => "ready",
-            ShmProviderState::Initializing(_) => "initializing",
-            ShmProviderState::Disabled => "disabled",
-            ShmProviderState::Error => "error",
-        }
+    /// Why [`Node::alloc_shm`] answered as it did, in zenoh's own words: `Ready(..)` once a
+    /// provider exists; `Disabled`, `Error` or `Initializing(..)` when there is none. A box with no
+    /// shared memory zenoh can write sits at `Error` or `Disabled` for the session's life, so
+    /// asking again changes nothing; an opening still going is `Initializing(..)`.
+    pub fn shm_state(&self) -> String {
+        format!("{:?}", self.zenoh.get_shm_provider())
     }
 
     /// Stop the engine and close the zenoh session. Dropping the node does the same.
