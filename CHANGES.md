@@ -210,6 +210,10 @@
   that is still starting after one second. A loaded CI runner reaches that, and both `shm.rs` tests
   panicked there in every run of `rust.yml`. They ask again for half a minute, and the docstring now
   names that third reason for `None`.
+
+- **A completion failure says what the shell had.** The two bash cases that pass on this machine and
+  fail on a GitHub runner now print the shell's version, its `complete -p synq` answer and its
+  readline word-breaking settings beside the screen, so the difference is in the log to read.
 ### Internal
 
 - **The wheel smoke test runs where CI puts it.** It takes the `synq` script beside the interpreter

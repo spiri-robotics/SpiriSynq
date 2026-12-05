@@ -609,6 +609,23 @@ def run_shell(shell: str, tmp_path: Path, env: dict, bin_dir: Path, keys: str) -
     return type_into(["zsh", "-i"], env, keys)
 
 
+def completion_setup(shell: str, tmp_path: Path, env: dict, bin_dir: Path) -> str:
+    """What the shell the test started has actually registered for ``synq``, as text.
+
+    Two bash cases pass on this machine and fail on a GitHub runner with screens that look alike
+    but not the same. A failure now says what the runner's shell had registered, and its version, so
+    the difference is in the log rather than guessed at.
+    """
+    probe = (
+        "echo VERSION=$BASH_VERSION; complete -p synq; type _synq_complete; "
+        "bind -v | grep -E 'word-break|skip-completed|completion-map'; "
+        "locale 2>/dev/null | head -2\n"
+        if shell == "bash"
+        else "echo VERSION=$ZSH_VERSION; which _synq; print -r -- $COLUMNS\n"
+    )
+    return run_shell(shell, tmp_path, env, bin_dir, probe)
+
+
 def bin_with(tmp_path: Path, body: str) -> Path:
     bin_dir = tmp_path / "bin"
     bin_dir.mkdir()
@@ -632,7 +649,9 @@ def test_shell_completes_rpc_arguments_from_the_server(shell, server, robot, tmp
     screen = run_shell(
         shell, tmp_path, server.env, no_python, f"synq topic call {topic[:-2]}\t@mo\tga\tw\t"
     )
-    assert f"synq topic call {topic}/@move gait=walk " in screen
+    assert f"synq topic call {topic}/@move gait=walk " in screen, (
+        f"screen={screen!r}\nsetup: {completion_setup(shell, tmp_path, server.env, no_python)}"
+    )
 
 
 @pytest.mark.parametrize("shell", ["bash", "zsh"])
@@ -648,7 +667,9 @@ def test_shell_falls_back_without_the_server(shell, tmp_path, cache):
     }
     synq = bin_with(tmp_path, f'exec {sys.executable} -m SpiriSynq "$@"')
     screen = run_shell(shell, tmp_path, env, synq, "synq topic watch ho\tro\t")
-    assert "synq topic watch host/robot" in screen
+    assert "synq topic watch host/robot" in screen, (
+        f"screen={screen!r}\nsetup: {completion_setup(shell, tmp_path, env, synq)}"
+    )
 
 
 # ── The server, in this process ─────────────────────────────────────────
