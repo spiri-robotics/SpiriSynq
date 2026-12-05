@@ -150,6 +150,9 @@
 
 ### Tests
 
+- **The fixtures say when they went stale.** `npm test` runs `fixtures:check` first: it exports the
+  peer modules' schemas and fails if a committed fixture or a generated module differs from them.
+
 - **Modules built from schemas run against Python.** `ts/test/generated.test.ts` mirrors and owns
   the inventory types of `ts/test/peers/inventory.py` over a real WebSocket: fields both ways, a
   link followed with the module it imports, a method whose key comes from a parameter, and a
@@ -198,7 +201,7 @@
   to v0.6.0. They say 1.0 and 0.x now, and the old docs directory is `docs-0.x/`. The tag of the
   1.0.0rc1 release keeps its own name; only the prose changes.
 
-## 1.0.0rc1
+## 1.0.0rc1## 1.0.0rc1
 
 ### Features
 
