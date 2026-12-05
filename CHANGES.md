@@ -150,6 +150,11 @@
 
 ### Tests
 
+- **The pty tests wait for the shell, not the clock.** `type_into` read for a fixed 1.5 seconds
+  after each Tab; on a loaded runner the completion server was still answering, so the keys raced a
+  redisplay and two bash cases failed only in CI. It reads until the shell goes quiet instead, with
+  a cap of eight seconds per key.
+
 - **The fixtures say when they went stale.** `npm test` runs `fixtures:check` first: it exports the
   peer modules' schemas and fails if a committed fixture or a generated module differs from them.
 
@@ -209,7 +214,7 @@
   to v0.6.0. They say 1.0 and 0.x now, and the old docs directory is `docs-0.x/`. The tag of the
   1.0.0rc1 release keeps its own name; only the prose changes.
 
-## 1.0.0rc1## 1.0.0rc1## 1.0.0rc1## 1.0.0rc1
+## 1.0.0rc1## 1.0.0rc1## 1.0.0rc1## 1.0.0rc1## 1.0.0rc1
 
 ### Features
 

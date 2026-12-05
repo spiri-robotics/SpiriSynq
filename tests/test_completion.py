@@ -554,10 +554,30 @@ def type_into(argv: list[str], env: dict, keys: str) -> str:
                 except OSError:
                     return
 
-    pump(1.0)
+    def settle(cap: float = 8.0, quiet: float = 0.6) -> None:
+        """Read until the shell stops writing: that's when a completion has finished.
+
+        A fixed wait was the flake. On a loaded runner the first Tab can start the completion
+        server, whose network scan takes seconds, and the keys typed after it then race with
+        the redisplay the completion causes.
+        """
+        nonlocal out
+        last_change = time.monotonic()
+        end = last_change + cap
+        while time.monotonic() < end:
+            if select.select([fd], [], [], 0.05)[0]:
+                try:
+                    out += os.read(fd, 4096)
+                    last_change = time.monotonic()
+                except OSError:
+                    return
+            elif time.monotonic() - last_change >= quiet:
+                return
+
+    settle()
     for chunk in re.split(r"(?<=\t)", keys):
         os.write(fd, chunk.encode())
-        pump(1.5 if chunk.endswith("\t") else 0.2)
+        settle() if chunk.endswith("\t") else pump(0.2)
     os.write(fd, b"\x15exit\n")
     pump(0.3)
     shell.wait(timeout=5)
