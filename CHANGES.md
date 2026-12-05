@@ -68,22 +68,15 @@
   "Every peer applies every write" in the design document.
 
 ### Fixes
+- **A TypeScript owner puts a write it received once.** An owner sent every value that reached it back
+  out again, so one change sounded twice on its key. It applies what arrives in place; what its own
+  callbacks change is published, as before.
 - **An owner with an on-demand field builds.** The core gives such a field no publisher, so
   `own()` failed with `no field`; the owner leaves it unset, and writing one says that its value
   travels as samples, which needs field hooks this version hasn't got. Subscribing from an owner
   answers `only a mirror can do this`, as the core says.
 - **A TypeScript type with an `int64` default declares itself.** Its schema went out through
-  `JSON.stringify`, which refuses a bigint, so the core never saw the type and every object of it
-  failed. The schema now goes out as SpiriSynq's own JSON text.
-- **An owner's callbacks wait for its first values.** Building an owner published the values it
-  starts with and ran its `onOwner` handlers over them; a Python owner runs none until a write
-  comes. Signals wait too.
-- **An owner with an on-demand field builds.** The core gives such a field no publisher, so
-  `own()` failed with `no field`; the owner leaves it unset, and writing one says that its value
-  travels as samples, which needs field hooks this version hasn't got. Subscribing from an owner
-  answers `only a mirror can do this`, as the core says.
-- **A TypeScript type with an `int64` default declares itself.** Its schema went out through
-  `JSON.stringify`, which refuses a bigint, so the core never saw the type and every object of it
+  `JSON.stringify`, which refuses a big integer, so the core never saw the type and every object
   failed. The schema now goes out as SpiriSynq's own JSON text.
 - **An owner's callbacks wait for its first values.** Building an owner published the values it
   starts with and ran its `onOwner` handlers over them; a Python owner runs none until a write
@@ -93,9 +86,9 @@
   Cannot use 'in' operator to search for 'default' in true`. Python's `hint` reads those as `Any`; the
   TypeScript reader now reads them as a field with no kind instead of failing.
 - **A session opens with psygnal 0.17.** `AsyncHandlers` gained the `close()` method psygnal 0.17
-  added to what an async backend must provide. Without it, a fresh install of SpiriSynq — which
-  resolves psygnal 0.17, where the lock file has 0.15.1 — failed at the first `Session(...)` with
-  "Can't instantiate abstract class AsyncHandlers". SpiriSynq works with 0.15.1 as before.
+  added to what an async signal handler must provide. Without it, a fresh install of SpiriSynq (which
+  resolves psygnal 0.17, where the lock file has 0.15.1) failed at the first `Session(...)`: psygnal
+  says "Can't instantiate abstract class AsyncHandlers." SpiriSynq works with 0.15.1 as before.
 
 - **A remote method's key starts with `@`**: `<topic>/@<method>`, or `<topic>/@` and its key
   template filled in. Zenoh's wildcards never match a chunk that starts with `@`, so a query
@@ -116,23 +109,6 @@
 ### Improvements
 - The README describes this release: pip and npm install, one owner and mirror sample per language, both checked against the code.
 
-- **Why poses are composed by their owners.** "Design and background" compares the pose tree with
-  ROS 2's tf: a `Position`'s owner composes `pose` on the device and publishes it only while
-  someone listens, so a narrow link carries only the final poses someone follows, where tf sends every edge to every
-  reader. It also says what tf does that a `Position` doesn't: history, and poses at a past time.
-- **What SpiriSynq does, and what Zenoh does.** A table in "Design and background" says, feature
-  by feature, whether SpiriSynq, Zenoh or a Zenoh router provides it, or both have their own
-  version: access control, rate limits and size limits on narrow links, storages and replication,
-  timestamps, liveliness, QoS, and repairing lost updates. Its section on WASM now explains the
-  design: what code goes in the schema and what stays on the owner, source for bundled
-  interpreters, code fetched by hash, why code blocks, and the sandbox.
-- **Following keys, specified.** A new guide page describes `subscribe_key`: a read-only, live
-  map of the latest sample on every key a key expression matches, from any owner, dropping keys
-  that aren't sent for 30 seconds. An object can hold subscriptions of its own, set up in an open
-  callback (`@on_open.owner`, `@on_open.mirror`), and its WASM code reads them to see beyond its
-  own fields. Callbacks, specified anew, get only the object (and `trigger_field` if they take
-  it), read what they need from it, and can watch fields and subscriptions together. None of it
-  is in 1.0.0rc1. Document revision 0.8.
 - **The browser build is smaller.** `ts/build-core.sh` builds the core in a `[profile.wasm]`
   (`inherits = "release"`, `opt-level = "z"`) and then runs `wasm-opt -Oz`: 553,250 bytes, where the
   release profile alone gave 1,090,808. Native release builds keep the default profile.
@@ -166,73 +142,32 @@
   build a type from a schema.
 
 ### Tests
-- **A copy says what it can't read.** `peer.py` gained a `raw` op that sends a field a sample in an
-  encoding of the caller's choosing. `ts/test/session.test.ts` puts bytes into a bytes field through
-  `zenoh/bytes` and broken YAML into a number, and checks the copy names the field and the reason and
-  keeps its own value: that's what a field hook will take over from.
-- **Two links in one list follow their own owners.** The case now holds a list of two Batteries owned
-  by two processes; each entry becomes its own mirror, and neither is mistaken for the other.
-- **The engine has two ways to be found.** `ts/test/core.test.ts` hands `loadCore` the built WebAssembly
-  as bytes; `ts/test/coreweb.test.ts` hides Node from it and serves the same bytes over a stubbed
-  `fetch`, which is how a page finds the module beside its own glue. Both check that the core which
-  comes back answers, so loading has no untested half.
-- **A page and a Python object sync over a real WebSocket.** `ts/test/session.test.ts` opens one
-  session against the peer's Battery: discovery by type id, mirrors typed, schema-supplied and
-  untyped, links followed in a field, a list, a map and a struct, `ObjectNotFound` until an owner
-  appears, 64-bit integers in both directions, liveliness, an owner closed by `await using`, remote
-  methods called from Python (a parameter default, a generator stream, a link argument, an error),
-  the owner's own calls with no wire, and a call that runs out its timeout. An on-demand field takes
-  no put, an ordinary one takes no subscribe from its owner, and a wrong type id is named.
-- **Values and the wire form are tested without a network.** `ts/test/values.test.ts` writes and reads
-  defaults of every kind, byte strings marked by where they sit in a value, big integers, sets, maps,
-  links as topics, and structs whose skipped fields don't travel. Field hooks and errors now need no
-  Python peer to be checked.
-- **A schema reads and writes the same way in both languages.** `ts/test/types.test.ts` builds the
-  type `ts/test/peers/flags.py` declares and compares the two schemas, so defaults, optionals, a struct
-  in `$defs`, sets, maps, bytes, links and the settings keys `x-priority`, `x-reliable`,
-  `x-ignore-incoming` and `x-lazy` are checked against real `synq schema export` output with no network
-  involved. The same file reads a schema back with `fromSchema`, checks each setting lands on its field,
-  and checks that what this version hasn't got (field hooks, `remoteRaw`, WASM code) says so by name.
-- **Rehydrate runs no callback.** `tests/test_callbacks.py` pins that a mirror's `@on_change.mirror`
-  handler does not run over what rehydrate installs: only values that arrive after the copy follows the field
-  reach the handler. The TypeScript case for the same rule is no longer skipped.
-- **A page behind a serving peer is tested in Rust.** `spirisynq-web/tests/ws_serve.rs` runs the
-  `synq zenoh serve` shape natively: a node listening on `ws/` and `tcp/` with multicast scouting off,
-  its owner a second node joined over TCP, and the page over a real WebSocket (`tungstenite`, added as a
-  dev-dependency of that test). It checks rehydrated values, a whole fetch, the owner's liveliness token
-  and a write each way.
-
-- **The Python peer of the TypeScript tests reports what happened.** A field's signal emits the new
-  value and the old one, so the peer names the field itself instead of letting the old value fill a
-  default argument, and it walks `dataclasses.fields()` rather than `__dataclass_fields__`, which
-  also holds `events` and the `synq_` options. Two expectations changed: a sub-field write is waited
-  for, because a put answers nothing, and an error raised by a remote method carries the object's
-  topic, as Python's `RpcException` writes it. "callbacks on the owner and on mirrors" is skipped
-  until #084e57d settles whether a mirror callback runs for a value that arrives during rehydrate.
-
-- **`tests/core/test_generate.py`** calls `_core.generate_schemas` itself, for Python and TypeScript.
-  The extension module's coverage is measured by `tests/core`, which never imports the command line,
-  so `synq schema generate`'s entry point went unmeasured and `make rust-test` failed its 100% gate.
-
-- **Writes between mirrors, and the owner's own `x-ignore-incoming` fields**, at the core and over a
-  real zenoh network: peers applying each other's puts, one put per write, a plain Zenoh client's put
-  applied by a mirror, and an owner's clamp replacing a mirror's write everywhere.
-
-- **`tests/conftest.py` puts Ctrl-C handling back.** A run started in the background (`nohup`, a
-  shell's `&`) inherits SIGINT set to ignore, and CPython keeps that instead of installing its own
-  handler. The three tests that check Ctrl-C then waited for ever: their interrupt never reached
-  the waiting thread. They pass however the suite is started now.
-
-- **The plain-put fields test puts again until both copies take one.** zenoh drops a put sent
-  before the sender knows the subscribers of its key, so the first put sometimes reached neither
-  the owner nor the mirror, and the test waited ten seconds for a notice that never came.
-
+- **A copy says what it can't read.** session.test.ts puts a sample in another encoding and one that won't parse: the copy names
+  the field, gives its reason and keeps the value it had.
+- **Two links in one list follow their own owners.** Each link in a list follows its own owner, so two entries of one type don't share a mirror.
+- **The engine has two ways to be found.** `ts/test/core.test.ts` loads the core from bytes; `ts/test/coreweb.test.ts` fetches it as a
+  page does.
+- **A page and a Python object sync over a real WebSocket.** `ts/test/session.test.ts` keeps a page and a Python object in step through `synq zenoh serve`.
+- **Values and the wire form are tested without a network.** `ts/test/values.test.ts` checks every kind against the wire form with no network: defaults,
+  bytes, big integers, sets, maps, links and structs.
+- **A schema reads and writes the same way in both languages.** `ts/test/types.test.ts` compares a TypeScript type's schema with `synq schema export` output for
+  the same Python class.
+- **A page behind a serving peer is tested in Rust.** `spirisynq-web/tests/ws_serve.rs` drives a page over a real WebSocket against `synq zenoh serve`.
+- **The Python peer of the TypeScript tests reports what happened.** `ts/test/peers/peer.py` names the field it changed, so a failing test says what the peer saw.
+- **`tests/core/test_generate.py`** calls `_core.generate_schemas`, so the extension's own
+  coverage gate measures it.
+- **Writes between peers, and an owner's own `x-ignore-incoming` fields**, at the core and over
+  zenoh: peers applying each other's puts, one put per write, and an owner's clamp winning.
+- **A test run that starts with SIGINT ignored installs a handler**, so the Ctrl-C tests pass
+  however the suite was started.
+- **The plain-put fields test puts until both copies take one**, because zenoh drops a put sent
+  before its subscribers are known.
 ### Internal
 - **npm publishing.** `.github/workflows/npm-publish.yml` publishes `ts/` to npm as `spirisynq` from a
   `v*.*.*` tag, with provenance and npm's trusted publishing instead of a token.
   `scripts/check_ts_version.py` keeps the tag, `pyproject.toml` and `ts/package.json` in step (`1.0.0rc1`
   there is `1.0.0-rc.1` here) and picks the dist-tag: pre-releases go to `next`.
-  `scripts/check_npm_tarball.py` checks what the tarball carries — entry points, types, and the wasm core.
+  `scripts/check_npm_tarball.py` checks what the tarball carries: entry points, types and the wasm core.
 - **Built wheels are installed and used, not just built.** `smoke`, `smoke-musl` and `smoke-sdist`
   jobs put each wheel, and the sdist, into a clean Python 3.13 and use it: import the engine, run
   `synq --help`, and sync an owner to a mirror over loopback TCP (`scripts/smoke_wheel.py`).

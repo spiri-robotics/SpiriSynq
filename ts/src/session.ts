@@ -560,9 +560,10 @@ class ObjectState {
         }
         const value = this.decode(n.path, n, d);
         const text = stringify({ value: n.value, ...(n.marks !== undefined ? { marks: n.marks } : {}) } as Json);
-        const changed = this.session.with((core, now) =>
-          this.owner ? core.setField(this.handle, n.path, text, now) : core.setFieldLocal(this.handle, n.path, text, now),
-        );
+        // Apply in place, owner or mirror. A peer that could hear the write already has it, so no
+        // process puts it out again; what an owner's callbacks change publishes through the normal
+        // path, as Python's `_synq_incoming` does.
+        const changed = this.session.with((core, now) => core.setFieldLocal(this.handle, n.path, text, now));
         this.store(n.path, value, d);
         if (!changed && n.origin !== "rehydrate") return;
         const field = n.path.split("/")[0];
@@ -630,7 +631,8 @@ class ObjectState {
       reply((core, now) => core.finish(n.query, now));
     } catch (e) {
       const error = e as Error;
-      const kind = error?.constructor?.name ?? "Error";
+      // `name`, not the constructor's: a minified bundle renames classes but leaves Error.name.
+      const kind = typeof error?.name === "string" && error.name ? error.name : "Error";
       reply((core, now) => core.replyError(n.query, kind, String(error?.message ?? e), now));
     }
   }
@@ -836,7 +838,6 @@ export async function ownObject(def: TypeDef, topic: string, values: Record<stri
     if (settingsOf(d).onDemand) continue;
     const value = name in values ? values[name] : state.values[name];
     if (value !== undefined) state.set(name, value);
-    else void d;
   }
   state.constructing = false;
   return state.instance;
@@ -850,8 +851,12 @@ export async function mirrorObject(def: TypeDef, topic: string, followLinks: boo
   const state = new ObjectState(s, def, handle, full, false, followLinks);
   states.set(state.instance, state);
   const complete = await new Promise<boolean>((resolve) => {
-    state.rehydrated = resolve;
-    setTimeout(() => resolve(false), s.callTimeout);
+    const timer = setTimeout(() => resolve(false), s.callTimeout);
+    // Once the answer is in, the timeout has nothing left to do.
+    state.rehydrated = (done: boolean) => {
+      clearTimeout(timer);
+      resolve(done);
+    };
   });
   if (!complete) {
     state.close();

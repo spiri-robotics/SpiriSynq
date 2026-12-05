@@ -320,6 +320,31 @@ test("an object declared the wrong way is refused", async () => {
 
 
 
+test("one write is put once on its key", async () => {
+  // Every peer applies every write (#5a28e2c), so nobody echoes what it received: a watch on the
+  // field's key must see one sample per write, whoever wrote it. Python checks the same thing in
+  // tests/core/test_node.py::test_no_write_is_put_twice_on_the_key.
+  const pack = await Pack.own("./dup", {});
+  const packSchema = JSON.parse(stringify(Pack.schema));
+  await ask({ op: "mirror", schema: packSchema, name: "pc", topic: "ts/dup" });
+  await ask({ op: "watchkey", name: "chg", key: "ts/dup/charge" });
+
+  const seen: string[] = [];
+  let n = 0;
+  const deadline = Date.now() + 15_000;
+  while (seen.length < 3 && Date.now() < deadline) {
+    await ask({ op: "set", name: "pc", field: "charge", value: ++n });
+    seen.push(...((await ask({ op: "samples", name: "chg" }, "samples")) as string[]).map(String));
+  }
+  assert(seen.length >= 3, `the key carried ${seen.length} samples`);
+  // Whatever arrived late has had its chance to duplicate a value.
+  await new Promise((ready) => setTimeout(ready, 1000));
+  seen.push(...((await ask({ op: "samples", name: "chg" }, "samples")) as string[]).map(String));
+  assert.equal(new Set(seen).size, seen.length, `a value reached the key twice: ${seen.join(",")}`);
+
+  await (pack as any)[Symbol.asyncDispose](); // an owned object outlives a test unless closed
+});
+
 test("a sample the copy can't read is reported, not applied", async () => {
   const mirror = await Battery.mirror("py/b1");
   const bad: [string, string][] = [];

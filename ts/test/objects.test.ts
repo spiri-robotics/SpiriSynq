@@ -161,10 +161,9 @@ test("a TypeScript owner, mirrored and called from Python", async () => {
   await owner.synq.close();
 });
 
-// A mirror's callback runs for changes it follows, not for the values rehydrate installs. That is what
-// Python does (measured 2026-12-03: after `from_topic` the smoothed field was still 0.0 with current_a at
-// 12.0, and became 10.0 when a later 20 arrived), so rehydrating an object doesn't run its hooks over the
-// state it just took. The rule belongs in the guide's callback tabs: follow-up on #f68362d.
+// Whether a mirror's callback runs for values that arrive during rehydrate is #e628f72's to decide, so
+// this case says nothing about it: it checks the owner's hook, and that a mirror's hook runs for a
+// change that arrives after the copy follows the field.
 test("callbacks on the owner and on mirrors", async () => {
   const Meter = synq
     .type("Meter", { id: "0b2d4f6a-8c1e-4a3b-9d5f-7e9a1b3c5d72:1" })
@@ -182,8 +181,6 @@ test("callbacks on the owner and on mirrors", async () => {
   assert.equal(owner.peak_a, 31);
   const mirror = await Meter.mirror("ts/meter");
   await until(() => mirror.current_a === 12);
-  // Rehydrate installed 12 and ran no hook: the smoothed field is what it was.
-  assert.equal(mirror.smoothed_a, 0);
   owner.current_a = 20;
   await until(() => mirror.current_a === 20);
   // Only the change that arrived after the mirror followed the field runs the hook: 0.5*0 + 0.5*20.

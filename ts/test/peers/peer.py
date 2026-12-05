@@ -57,6 +57,8 @@ class Battery(SyncableObject):
 
 TYPES = {"Battery": Battery}
 objects: dict[str, SyncableObject] = {}
+watchers: dict[str, object] = {}
+node: object | None = None  # the session's zenoh node, for watches
 
 
 def plain(value):
@@ -108,6 +110,7 @@ def say(word: str, value=None) -> None:
 
 
 def main() -> None:
+    global node
     session = Session(
         base_topic="py",
         config={
@@ -116,6 +119,7 @@ def main() -> None:
         },
     )
     session.as_default().__enter__()
+    node = session.node
     print("ready", flush=True)
     say("schema", {name: get_schema(t) for name, t in TYPES.items()})
     for line in sys.stdin:
@@ -185,6 +189,16 @@ def run(op: dict) -> None:
         sample = _core.Sample(op["text"].encode(), op["encoding"])
         obj.synq_session.node.send_raw(obj._synq_id, type(obj).synq_key_of(op["field"]), sample)
         say("done")
+    elif kind == "watchkey":
+        # A bare watch on a key: how many puts one write actually makes.
+        watchers[op["name"]] = node.watch(op["key"])
+        say("done")
+    elif kind == "samples":
+        watch = watchers[op["name"]]
+        seen = []
+        while (sample := watch.recv(float(op.get("wait", 0.5)))) is not None:
+            seen.append(sample.payload.decode())
+        say("samples", seen)
     elif kind == "exit":
         sys.exit(0)
 
