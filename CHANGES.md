@@ -216,6 +216,12 @@
   settings and what `COMP_WORDBREAKS` was while completing - the last is what decides whether a
   topic stays one word - beside the screen, so the difference is in the log to read.
 
+- **A completion failure replays with `set -x`, and a bell is no longer text.** The replay prints
+  what our completion function was given (`COMP_LINE`, its word) and what it put in `COMPREPLY`,
+  which is the one fact still missing from the runner's log. A bell in the redisplay used to sit
+  inside the completed line, so a comparison against it failed although the shell held the right
+  text.
+
 - **A box with no shared memory says where it stands.** `shm.rs` panicked on GitHub runners, where
   zenoh's provider never finished opening, as if the feature were broken. It now reads
   `Node::shm_state` (new), which answers in zenoh's own words (`Ready(..)`, `Disabled`, `Error`,

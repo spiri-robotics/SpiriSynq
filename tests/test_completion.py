@@ -585,7 +585,9 @@ def type_into(argv: list[str], env: dict, keys: str) -> str:
     screen = re.sub(r"\x1b\[[0-9;?]*[a-zA-Z]|\x1b[=>]", "", out.decode(errors="replace"))
     while re.search(r"[^\x08]\x08", screen):  # apply backspaces
         screen = re.sub(r"[^\x08]\x08", "", screen)
-    return screen
+    # A bell lands in the redisplay when a completion is ambiguous or found nothing. It sits between
+    # the characters of the line, so leaving it there splits a line the shell really holds.
+    return screen.replace("\x07", "")
 
 
 def rc_head(prompt: str, bin_dir: Path) -> str:
@@ -643,6 +645,15 @@ def completion_setup(shell: str, tmp_path: Path, env: dict, bin_dir: Path) -> st
     return run_shell(shell, tmp_path, env, bin_dir, probe, extra_rc=rc)
 
 
+def trace_completion(shell: str, tmp_path: Path, env: dict, bin_dir: Path, keys: str) -> str:
+    """The same keys again with `set -x`: the log then holds what our completion function was given
+    (`COMP_LINE`, its word) and what it put in `COMPREPLY`. Only used to explain a failure.
+    """
+    home = tmp_path / "trace"  # a private HOME, so nothing from the first run is in the way
+    home.mkdir(exist_ok=True)
+    return run_shell(shell, home, env, bin_dir, "set -x\n" + keys)
+
+
 def bin_with(tmp_path: Path, body: str) -> Path:
     bin_dir = tmp_path / "bin"
     bin_dir.mkdir()
@@ -663,11 +674,11 @@ def test_shell_completes_rpc_arguments_from_the_server(shell, server, robot, tmp
         lambda: server.request("bash", f"synq topic call {topic}/@move gait=", "=", tcp=True)
     )
     no_python = bin_with(tmp_path, "exit 1")  # what completes must have come from the server
-    screen = run_shell(
-        shell, tmp_path, server.env, no_python, f"synq topic call {topic[:-2]}\t@mo\tga\tw\t"
-    )
+    keys = f"synq topic call {topic[:-2]}\t@mo\tga\tw\t"
+    screen = run_shell(shell, tmp_path, server.env, no_python, keys)
     assert f"synq topic call {topic}/@move gait=walk " in screen, (
         f"screen={screen!r}\nsetup: {completion_setup(shell, tmp_path, server.env, no_python)}"
+        f"\ntrace: {trace_completion(shell, tmp_path, server.env, no_python, keys)}"
     )
 
 
