@@ -198,6 +198,10 @@
 - **The Rust generator answers through one wrapper.** `rust/spirisynq-web/tests/generate.rs` checks
   that the JSON-in, JSON-out wrapper `codegen::generate` gives the same files, in the same order, with
   the same messages as `spirisynq_schema::generate` - including a `wasm` loader's base64 source.
+
+- **The command line reads a module the way the docs say.** `npx spirisynq schema export src/types.ts`
+  is what `docs/guide/sharing_types.md` shows: a `.ts` path, which Node 24 runs directly. The test
+  gives it one, and both wasm bundles' sizes are recorded in the TypeScript job.
 ### Internal
 
 - **The wheel smoke test runs where CI puts it.** It takes the `synq` script beside the interpreter

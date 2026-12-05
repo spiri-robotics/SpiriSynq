@@ -187,6 +187,14 @@ test("schema generate fails a bad schema with the generator's own message", () =
   );
 });
 
+test("schema export reads a TypeScript module by its path, as the docs show", () => {
+  // Node 24 runs a `.ts` file directly, so `src/types.ts` is what a project names.
+  const out = temp();
+  const got = synq(["schema", "export", "./test/fixtures/renamed.ts", "--out", out]);
+  assert.equal(got.code, 0, `${got.stdout}\n${got.stderr}`);
+  assert.deepEqual(readdirSync(out), ["Crate.schema.json"]);
+});
+
 test("schema export writes the schema of every type a module exports", () => {
   const out = temp();
   const got = synq(["schema", "export", "./dist/test/fixtures/generated/Crate.js", "--out", out]);

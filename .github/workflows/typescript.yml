@@ -37,7 +37,8 @@ jobs:
         run: make ts-build
       - name: Record the wasm size
         run: |
-          ls -l ts/pkg/spirisynq_web_bg.wasm \
-            | awk '{print "spirisynq_web_bg.wasm: " $5 " bytes" >> "$GITHUB_STEP_SUMMARY"}'
+          # pkg is what a page downloads; pkg-gen, bigger, is what the command line runs.
+          ls -l ts/pkg/spirisynq_web_bg.wasm ts/pkg-gen/spirisynq_web_bg.wasm \
+            | awk '{print $9 ": " $5 " bytes" >> "$GITHUB_STEP_SUMMARY"}'
       - name: Test the package against Python peers
         run: make ts-test
