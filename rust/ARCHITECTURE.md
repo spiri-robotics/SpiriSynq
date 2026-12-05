@@ -127,8 +127,8 @@ x-wasm: {...}                # see "Code entries and loaders"
   for the same reason.
 - **`x-unguarded`** (`guard=False`) drops the `@`, for a method that's safe to run from any query
   (a health check). Its key is `<topic>/<method>`, and every query that matches it reaches it,
-  `**` included. A wildcard can't fill a placeholder, so a templated one still needs its
-  template's part written out. It still mustn't overlap a field's key, `@` or not.
+  `**` included. A wildcard can't fill a placeholder, so a method that has one still
+  needs the literal part of its template written out. It still mustn't overlap a field's key, `@` or not.
 - `{name}` matches one chunk; `{name:**}` matches the rest (zero or more chunks) and must come
   last. Each placeholder is a `str` parameter of the method. The owner declares a queryable on the
   template with placeholders replaced by `*` / `**`, and passes the matched chunks as arguments.
@@ -613,14 +613,14 @@ The bindings:
 - What was wrong with browsers behind `synq zenoh serve` (ticket #f7efae3) was never named. It broke
   against zenoh-nostd's `zenoh-sansio` transport, and that code never reached a commit: the first
   commit for `spirisynq-web` is the working client, so there is nothing to bisect (measured 2026-12-03
-  with `git log -- rust/spirisynq-web`). The recorded shortfall above — `zenoh-sansio` drops a message
+  with `git log -- rust/spirisynq-web`). The recorded shortfall above—the `zenoh-sansio` drops a message
   larger than one batch and reassembles no fragments — stays the leading explanation, because the
   symptom was liveliness tokens and rehydrate replies missing while single puts got through.
   What is pinned instead is the shape, natively: `spirisynq-web/tests/ws_serve.rs` runs a node listening
   on `ws/` and `tcp/` with multicast scouting off (what `synq zenoh serve` is), its owner a second node
   joined over TCP, and the page over a real WebSocket. Two mutations bound what that test detects.
   With liveliness reporting disabled (`client.rs::token_alive` returns at once) the page gets no value
-  and reports `Rehydrated { complete: false }`, which is the shape of the old symptom: liveness is what
+  and reports `Rehydrated { complete: false }`, which is the shape of the old symptom: liveliness is what
   lets a fetch finish. With `sinfo: None` on puts, the test still passes, so SourceInfo does not carry
   this path. `tungstenite` (0.24, already in the lock through `zenoh-link-ws`) is a dev-dependency for
   that test alone.

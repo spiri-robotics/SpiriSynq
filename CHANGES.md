@@ -181,6 +181,10 @@
 - **The plain-put fields test puts until both copies take one**, because zenoh drops a put sent
   before its subscribers are known.
 ### Internal
+
+- **Words the style checker didn't know.** `glibc`, `musl` and `uhlc` join the Spiri vocabulary;
+  the architecture notes say "a method that has a placeholder" and "liveliness", and write one em
+  dash without spaces, which is how this project sets them.
 - **npm publishing.** `.github/workflows/npm-publish.yml` publishes `ts/` to npm as `spirisynq` from a
   `v*.*.*` tag, with provenance and npm's trusted publishing instead of a token.
   `scripts/check_ts_version.py` keeps the tag, `pyproject.toml` and `ts/package.json` in step (`1.0.0rc1`
@@ -201,7 +205,7 @@
   to v0.6.0. They say 1.0 and 0.x now, and the old docs directory is `docs-0.x/`. The tag of the
   1.0.0rc1 release keeps its own name; only the prose changes.
 
-## 1.0.0rc1## 1.0.0rc1
+## 1.0.0rc1## 1.0.0rc1## 1.0.0rc1
 
 ### Features
 

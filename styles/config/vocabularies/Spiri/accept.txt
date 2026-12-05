@@ -83,6 +83,7 @@ finalizers
 fmt
 getter's
 globals
+glibc
 gz
 gzipped
 https
@@ -94,6 +95,7 @@ Javy's
 libc
 loopback
 manylinux
+musl
 maturin
 musllinux
 nicegui
@@ -124,6 +126,7 @@ typer
 typer's
 Typer's
 typings
+uhlc
 uncopied
 unicast
 untyped
