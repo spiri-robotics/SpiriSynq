@@ -164,6 +164,7 @@ records how the core is built.
    - builds and smoke-tests every wheel on its own platform, and installs the sdist, before
      publishing anything to PyPI (trusted publishing);
    - publishes the npm package with provenance, under `latest`, or under `next` for a pre-release;
+   - publishes the docs for that version, with its PDF, beside the others on GitHub Pages;
    - attaches the docs' controlled PDF to the release.
 
 The npm publish needs one-time setup: an `npm` environment in the repository settings, and a trusted
@@ -171,8 +172,10 @@ publisher for `.github/workflows/npm-publish.yml`.
 
 ## First-time GitHub setup
 
-Docs are published to GitHub Pages by `.github/workflows/docs.yml`. Turn it on once, in
-**Settings → Pages → Build and deployment → Source: GitHub Actions**.
+Docs are published to GitHub Pages by `.github/workflows/docs.yml`, every version side by
+side on the `gh-pages` branch. Once the first run on `main` has created that branch, turn
+Pages on in **Settings → Pages → Build and deployment → Source: Deploy from a branch →
+`gh-pages`, `/ (root)`**.
 
 ## Template
 
