@@ -3,6 +3,7 @@ mod common;
 use common::*;
 use spirisynq_core::{Data, FieldOptions, ObjectId, ObjectOptions, Payload, Sample};
 use spirisynq_zenoh::zenoh::Wait;
+use spirisynq_zenoh::zenoh::shm::ZShmMut;
 use spirisynq_zenoh::{Node, ZenohBytes};
 
 /// Well above zenoh's 3 KiB threshold for sending through shared memory.
@@ -27,6 +28,20 @@ fn pair() -> (Vec<Node>, ObjectId) {
     (nodes, owner)
 }
 
+/// A shared-memory buffer from `node`. [`Node::alloc_shm`] gives up on a provider that is still
+/// starting after one second, which a loaded CI runner does reach; this asks again for half a
+/// minute, so the test says what actually failed - no buffer at all - rather than panicking on
+/// zenoh's start-up race.
+fn shm(node: &Node, len: usize) -> ZShmMut {
+    for _ in 0..30 {
+        if let Some(buffer) = node.alloc_shm(len) {
+            return buffer;
+        }
+        std::thread::sleep(std::time::Duration::from_secs(1));
+    }
+    panic!("no shared-memory buffer after 30 seconds: zenoh's provider never opened");
+}
+
 /// The next image the mirror gets, and whether it is in shared memory.
 fn image(node: &Node) -> (Vec<u8>, bool) {
     let (data, _) = incoming(node, "image");
@@ -46,7 +61,7 @@ fn large_values_travel_through_shared_memory() {
     let (nodes, owner) = pair();
     // zenoh starts shared memory on first use, and copies large values the usual way until it
     // has (`transport/shared_memory/mode: init` starts it with the session instead).
-    nodes[0].alloc_shm(1).expect("shared memory");
+    shm(&nodes[0], 1);
     let transports = nodes[1].zenoh().info().transports().wait();
     assert!(transports.into_iter().all(|t| t.is_shm()));
     let sent = vec![7u8; BIG];
@@ -64,7 +79,7 @@ fn large_values_travel_through_shared_memory() {
 #[test]
 fn a_shared_memory_buffer_is_sent_as_it_is() {
     let (nodes, owner) = pair();
-    let mut buffer = nodes[0].alloc_shm(BIG).expect("shared memory");
+    let mut buffer = shm(&nodes[0], BIG);
     buffer.fill(3);
     let payload = Payload::from(ZenohBytes(buffer.into()));
     nodes[0]

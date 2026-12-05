@@ -109,7 +109,8 @@ impl Node {
 
     /// A shared-memory buffer of `len` bytes, to write a payload into and send as a
     /// [`ZenohBytes`] without copying it. `None` when shared memory is turned off in the zenoh
-    /// config, or none is left.
+    /// config, when none is left, or when zenoh's provider has not opened within one second. The
+    /// first two do not change; the third does, so a caller that needs a buffer asks again.
     pub fn alloc_shm(&self, len: usize) -> Option<ZShmMut> {
         // zenoh starts its provider on first use. Waiting on one that is still starting would
         // take the one message saying it's ready (zenoh 1.10), so the session would never record

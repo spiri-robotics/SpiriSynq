@@ -202,6 +202,11 @@
 - **The command line reads a module the way the docs say.** `npx spirisynq schema export src/types.ts`
   is what `docs/guide/sharing_types.md` shows: a `.ts` path, which Node 24 runs directly. The test
   gives it one, and both wasm bundles' sizes are recorded in the TypeScript job.
+
+- **The shared-memory tests wait for zenoh's provider.** `Node::alloc_shm` gives up on a provider
+  that is still starting after one second. A loaded CI runner reaches that, and both `shm.rs` tests
+  panicked there in every run of `rust.yml`. They ask again for half a minute, and the docstring now
+  names that third reason for `None`.
 ### Internal
 
 - **The wheel smoke test runs where CI puts it.** It takes the `synq` script beside the interpreter
