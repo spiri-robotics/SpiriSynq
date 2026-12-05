@@ -17,7 +17,7 @@ help:
 	@echo "make rust-test   Rust tests, failing below 100% line and function coverage"
 	@echo "make interpreters rebuild the WASM interpreters spirisynq-extism bundles (needs Nix)"
 	@echo "make ts-prototype type-check the TypeScript API's prototype (needs Nix)"
-	@echo "make ts-build    build the browser core into ts/pkg and install ts/'s npm packages (needs Nix)"
+	@echo "make ts-build    build the browser core and the generator core into ts/ and install ts/'s npm packages (needs Nix)"
 	@echo "make ts-test     build and test the TypeScript package against Python peers (needs Nix)"
 	@echo "make docs        build HTML docs into docs/_build/html"
 	@echo "make docs-serve  build docs and serve them on http://127.0.0.1:8000"

@@ -7,6 +7,13 @@ rust-version.workspace = true
 license.workspace = true
 repository.workspace = true
 
+[features]
+# The schema generator, for the npm command line (`npx spirisynq schema generate`). Native builds
+# and tests carry it; `ts/build-core.sh` leaves it out of the module a page downloads, so the size
+# of that build does not grow.
+default = ["gen"]
+gen = []
+
 [lib]
 crate-type = ["cdylib", "rlib"]
 

@@ -3,6 +3,8 @@
 
 pub mod bridge;
 pub mod client;
+#[cfg(feature = "gen")]
+pub mod codegen;
 pub mod encoding;
 #[cfg(target_arch = "wasm32")]
 mod js;

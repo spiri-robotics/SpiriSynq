@@ -67,6 +67,11 @@
   remote method calls still fail there. 1.0.0rc1 sent every write through the owner instead: see
   "Every peer applies every write" in the design document.
 
+- **The npm package has a command line.** `npx spirisynq schema export MODULE...` writes the schema
+  of every type a module exports, and `npx spirisynq schema generate SCHEMA... --lang ts|python`
+  writes the modules those schemas describe. Both take `--out DIR` and `--check`, and both write
+  byte-for-byte what `synq schema export` and `synq schema generate` write: `ts/test/cli.test.ts`
+  runs the shipped command against Python's on the same schemas and modules, and compares them.
 ### Fixes
 
 - **A generated TypeScript module imports its neighbours by a path Node can read.**
@@ -148,6 +153,10 @@
   the type from it, typed for each language's checker. `class_from_schema` and `synq.fromSchema`
   build a type from a schema.
 
+- **A page downloads only what a page runs.** `ts/build-core.sh` builds two bundles of the core:
+  `ts/pkg` (544 KB) for the browser, without the generator, and `ts/pkg-gen` (612 KB) with it, which
+  is what the command line runs. The generator is the Cargo feature `gen`, on by default and off for
+  the browser build.
 ### Tests
 
 - **The pty tests wait for the shell, not the clock.** `type_into` read for a fixed 1.5 seconds
@@ -185,6 +194,10 @@
   however the suite was started.
 - **The plain-put fields test puts until both copies take one**, because zenoh drops a put sent
   before its subscribers are known.
+
+- **The Rust generator answers through one wrapper.** `rust/spirisynq-web/tests/generate.rs` checks
+  that the JSON-in, JSON-out wrapper `codegen::generate` gives the same files, in the same order, with
+  the same messages as `spirisynq_schema::generate` - including a `wasm` loader's base64 source.
 ### Internal
 
 - **The wheel smoke test runs where CI puts it.** It takes the `synq` script beside the interpreter

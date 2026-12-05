@@ -22,8 +22,9 @@ import json
 import tarfile
 from pathlib import Path
 
-# The core the page downloads, wherever the build puts it under dist/.
-_WASM = "dist/pkg/spirisynq_web_bg.wasm"
+# The core a page downloads, and the core with the schema generator that the command line runs. A
+# missing one means ts/build-core.sh didn't run, or `files` left the directory out.
+_WASM = ("dist/pkg/spirisynq_web_bg.wasm", "dist/pkg-gen/spirisynq_web_bg.wasm")
 
 # Paths that would bloat the package or leak test and source-only material.
 _NOT_WANTED = ("node_modules/", "dist/test/", ".tsbuildinfo", "/tests/")
@@ -31,7 +32,11 @@ _NOT_WANTED = ("node_modules/", "dist/test/", ".tsbuildinfo", "/tests/")
 
 def targets(package: dict) -> list[str]:
     """Every path package.json points at through main, types and exports."""
-    found = [package.get("main"), package.get("types")]
+    # `bin` names the command line: npm runs it, so it has to be in the tarball.
+    bin_ = package.get("bin")
+    if isinstance(bin_, str):
+        bin_ = {"spirisynq": bin_}
+    found = [package.get("main"), package.get("types"), *(bin_ or {}).values()]
     exports = package.get("exports")
 
     def walk(node: object) -> None:
@@ -52,7 +57,9 @@ def main() -> int:
 
     problems: list[str] = []
     with tarfile.open(args.tarball) as archive:
-        names = sorted(member.name.split("/", 1)[1] for member in archive if member.isfile())
+        members = [member for member in archive.getmembers() if member.isfile()]
+        names = sorted(member.name.split("/", 1)[1] for member in members)
+        modes = {member.name.split("/", 1)[1]: member.mode for member in members}
         root = next(
             (member for member in archive.getmembers() if member.name.endswith("package.json")),
             None,
@@ -75,10 +82,19 @@ def main() -> int:
         prefix = entry.removeprefix("./").rstrip("/")
         if not any(name == prefix or name.startswith(prefix + "/") for name in names):
             problems.append(f"files lists {entry}, which carries nothing")
-    if not any(name == _WASM for name in names):
-        problems.append(
-            f"{_WASM} is missing: build-core.sh didn't run, so the page would download nothing"
-        )
+    for wasm in _WASM:
+        if wasm not in names:
+            problems.append(
+                f"{wasm} is missing: ts/build-core.sh didn't run, so nothing would be downloaded "
+                "or generated"
+            )
+    # npm runs `bin` through the shell, so the launcher has to keep its executable bit.
+    bin_ = package.get("bin")
+    bin_paths = [bin_] if isinstance(bin_, str) else list((bin_ or {}).values())
+    for path in bin_paths:
+        name = path.removeprefix("./")
+        if name in modes and not modes[name] & 0o111:
+            problems.append(f"{name} is the command line but isn't executable")
     for name in names:
         for unwanted in _NOT_WANTED:
             if unwanted in name:

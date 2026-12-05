@@ -214,3 +214,12 @@ impl Core {
         self.0.fetch_schema(topic, now).map_err(js)
     }
 }
+
+/// Generate modules from schema files: what `npx spirisynq schema generate` calls. The generator
+/// is the core's own, so the npm command line and `synq schema generate` write the same modules.
+#[cfg(feature = "gen")]
+#[wasm_bindgen(js_name = generate)]
+pub fn generate_schemas(lang: &str, inputs: &str) -> Result<String, JsError> {
+    report_panics();
+    crate::codegen::generate(lang, inputs).map_err(js)
+}
