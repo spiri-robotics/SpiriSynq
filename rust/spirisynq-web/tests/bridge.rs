@@ -252,7 +252,16 @@ fn a_raw_field_crosses_as_a_sample() {
     // The page sends a raw sample of its own, with no attachment. It is a mirror: the sample
     // travels to the other mirror the same way any write does.
     page.bridge
-        .send_raw(web, "image", b"abc", "my/encoding", None, page.now())
+        .send_raw(
+            web,
+            "image",
+            b"abc",
+            "my/encoding",
+            None,
+            None,
+            None,
+            page.now(),
+        )
         .unwrap();
     // The sample the page sent, not the one the owner sent a moment before.
     let data = pumping(&mut page, || {
@@ -269,6 +278,36 @@ fn a_raw_field_crosses_as_a_sample() {
     assert_eq!(
         data,
         Data::Raw(Sample::new(vec![b'a', b'b', b'c'], "my/encoding"))
+    );
+
+    // The same with this sample's own QoS: background and reliable, for this value alone. What
+    // arrives is the same shape - the settings change how it travels, not what it carries.
+    page.bridge
+        .send_raw(
+            web,
+            "image",
+            b"de",
+            "my/encoding",
+            None,
+            Some("background"),
+            Some(true),
+            page.now(),
+        )
+        .unwrap();
+    let data = pumping(&mut page, || {
+        native_wait(&node, |n| match n {
+            Notice::Incoming {
+                object, path, data, ..
+            } if object == mirror && path == "image" => {
+                let mine = matches!(&data, Data::Raw(sample) if sample.payload.bytes().to_vec() == vec![b'd', b'e']);
+                mine.then_some(data)
+            }
+            _ => None,
+        })
+    });
+    assert_eq!(
+        data,
+        Data::Raw(Sample::new(vec![b'd', b'e'], "my/encoding"))
     );
 }
 

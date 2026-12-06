@@ -36,6 +36,13 @@ export interface Callback {
   readonly fn: Fn;
 }
 
+/** What a field's code does at its ends: `beforeSend` publishes the write, `afterReceive` reads
+ * what arrived. Either works on its own; both run synchronously. */
+export interface FieldHooks {
+  beforeSend?: Fn;
+  afterReceive?: Fn;
+}
+
 interface Parts {
   fieldMap: Record<string, Describes>;
   properties: Record<string, Fn>;
@@ -43,9 +50,18 @@ interface Parts {
   remotes: Record<string, RemoteDef>;
   onOwner: Callback[];
   onMirror: Callback[];
+  hooks: Record<string, FieldHooks>;
 }
 
-const EMPTY: Parts = { fieldMap: {}, properties: {}, methods: {}, remotes: {}, onOwner: [], onMirror: [] };
+const EMPTY: Parts = {
+  fieldMap: {},
+  properties: {},
+  methods: {},
+  remotes: {},
+  onOwner: [],
+  onMirror: [],
+  hooks: {},
+};
 
 function typeIdOf(id: string): string {
   return id.startsWith("urn:") || id.includes("://") ? id : `urn:uuid:${id}`;
@@ -119,8 +135,22 @@ export class TypeDef {
     return notYet("`remoteRaw`");
   }
 
-  hooks(_field: string, _hooks: unknown): TypeDef {
-    return notYet("Field hooks (`beforeSend`, `afterReceive`)");
+  /** Give a field its own code at each end of the trip: `beforeSend` gets the write and sends the
+   * sample itself, either as bytes or the usual way; `afterReceive` reads what arrived, in any
+   * encoding. A plain assignment to a hooked field never publishes through the ordinary path, so
+   * its `beforeSend` decides what goes out - and returning without sending changes nothing outside
+   * this process. */
+  hooks(field: string, hooks: FieldHooks): TypeDef {
+    if (!(field in this.parts.fieldMap)) throw new TypeError(`${this.name} has no field \`${field}\``);
+    for (const [name, fn] of Object.entries(hooks)) {
+      if (name !== "beforeSend" && name !== "afterReceive") {
+        throw new TypeError(
+          `${this.name}.${field} has no hook \`${name}\`: only \`beforeSend\` and \`afterReceive\``,
+        );
+      }
+      if (typeof fn !== "function") notYet("WASM code");
+    }
+    return this.with({ hooks: { ...this.parts.hooks, [field]: hooks } });
   }
 
   onOwner(name: string, field: string | string[], fn: Fn): TypeDef {

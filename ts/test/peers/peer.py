@@ -14,12 +14,12 @@ from dataclasses import dataclass, field, fields
 
 from inventory import Crate, Depot, Rack
 
-from SpiriSynq import _core
+from SpiriSynq import _core, qos
 from SpiriSynq.link import Link
 from SpiriSynq.remote_callables import remote_method
 from SpiriSynq.schema import class_from_schema, get_schema
 from SpiriSynq.session import Session
-from SpiriSynq.syncable_objects import SubSyncableDataclass, SyncableObject
+from SpiriSynq.syncable_objects import Sample, SubSyncableDataclass, SyncableObject
 
 
 @dataclass
@@ -57,8 +57,36 @@ class Battery(SyncableObject):
         time.sleep(seconds)
 
 
+@dataclass
+class Scene(SyncableObject):
+    """A field whose own code sends the sample: `image` as bytes, `caption` the usual way.
+
+    The TypeScript tests hold the same type with the hooks written in TypeScript, so each copy
+    checks the other's encoding.
+    """
+
+    synq_type_id = "5b7d9f31-8c2a-4e6b-9d0f-3a5c7e9b1d2f:1"
+
+    image: bytes = b""
+    caption: str = ""
+
+    def image_before_send(self, image: bytes, sample: Sample) -> None:
+        # The bytes as they are, with an attachment that says how many there are.
+        sample.send(image, encoding="image/jpeg", attachment=f"n={len(image)}".encode())
+
+    def image_after_receive(self, sample: Sample) -> bytes:
+        return b"py:" + sample.payload
+
+    def caption_before_send(self, caption: str, sample: Sample) -> None:
+        # Written the usual way, with this one value's QoS.
+        sample.send_value(caption, qos=qos.background)
+
+    def caption_after_receive(self, sample: Sample) -> str:
+        return "py:" + sample.decode()
+
+
 # The inventory types are owned by name, so their methods have Python code behind them.
-TYPES = {"Battery": Battery, "Crate": Crate, "Depot": Depot, "Rack": Rack}
+TYPES = {"Battery": Battery, "Crate": Crate, "Depot": Depot, "Rack": Rack, "Scene": Scene}
 objects: dict[str, SyncableObject] = {}
 watchers: dict[str, object] = {}
 node: object | None = None  # the session's zenoh node, for watches

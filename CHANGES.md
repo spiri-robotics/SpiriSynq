@@ -72,6 +72,17 @@
   writes the modules those schemas describe. Both take `--out DIR` and `--check`, and both write
   byte-for-byte what `synq schema export` and `synq schema generate` write: `ts/test/cli.test.ts`
   runs the shipped command against Python's on the same schemas and modules, and compares them.
+- **A TypeScript field can send and read its own sample.** `.hooks("image", { beforeSend,
+  afterReceive })` gives a field code at each end of the trip. `beforeSend(self, image, sample)` sends
+  bytes as they are with `sample.send(payload, { encoding, attachment, qos, reliability })`, or the
+  usual way with `sample.sendValue(value)`; it sends once, and a hook that sends twice, or returns
+  without sending, is refused by name. A field with `afterReceive(self, sample)` is marked raw in the
+  core's settings, so this copy gets the sample as it crossed, with `payload`, `encoding` and
+  `attachment`; `sample.decode()` reads one written the usual way and refuses another encoding.
+  What a hook returns is what the copy holds, and a sample that fails to read is reported on
+  `onBadData` instead of applied. The bridge gained `sendValue` and `yamlDecode`, and `sendRaw` takes
+  this sample's `priority` and `reliable`. Hooks on a struct's fields, WASM hooks and on-demand
+  fields follow in their own tickets.
 ### Fixes
 
 - **A generated TypeScript module imports its neighbours by a path Node can read.**

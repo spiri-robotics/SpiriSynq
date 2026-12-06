@@ -68,7 +68,10 @@ pub(crate) fn type_keys<'a>(
     types.map(move |t| format!("{topic}/{base}/{}", t.key_chunk()))
 }
 
-pub(crate) fn yaml_sample(value: &Value) -> Result<Sample, spirisynq_yaml::Error> {
+/// A value written the usual way: YAML, with the encoding that says so. A binding needs this for
+/// a field hook's `send_value`, which sends the sample itself rather than going through
+/// [`set_field`](crate::session::Session::set_field).
+pub fn yaml_sample(value: &Value) -> Result<Sample, spirisynq_yaml::Error> {
     let text = spirisynq_yaml::to_string(value)?;
     Ok(Sample::new(Payload::from(text.into_bytes()), YAML))
 }

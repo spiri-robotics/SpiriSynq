@@ -90,7 +90,18 @@ export declare class Reply {
 }
 export interface Sample {
   readonly payload: Uint8Array;
-  send(payload: Uint8Array, options?: { encoding?: string; reliability?: Reliability }): void;
+  readonly encoding: string;
+  readonly attachment?: Uint8Array;
+  /** Read a sample written the usual way (`application/yaml`) as a value. */
+  decode(): unknown;
+  send(
+    payload: Uint8Array,
+    options?: { encoding?: string; attachment?: Uint8Array; qos?: Priority; reliability?: Reliability },
+  ): void;
+  sendValue(
+    value: unknown,
+    options?: { attachment?: Uint8Array; qos?: Priority; reliability?: Reliability },
+  ): void;
 }
 export interface CallBuilder<P extends FieldMap> {
   sendArgs(args: ArgsOut<P>): Promise<void>;

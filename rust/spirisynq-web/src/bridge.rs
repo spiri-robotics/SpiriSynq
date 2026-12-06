@@ -18,7 +18,7 @@ use base64::engine::general_purpose::STANDARD as BASE64;
 use serde_json::{Map, Value as Json, json};
 use spirisynq_core::{
     CallOptions, Data, FieldOptions, Notice, ObjectId, ObjectOptions, Origin, Priority, Qos,
-    QueryId, ReplyError, RequestEnd, RequestId, Sample, from_json, to_json,
+    QosOverride, QueryId, ReplyError, RequestEnd, RequestId, Sample, from_json, to_json,
 };
 use spirisynq_schema::{TypeId, TypeSchema};
 use spirisynq_yaml::Value;
@@ -102,6 +102,15 @@ const PRIORITIES: [(&str, Priority); 7] = [
     ("background", Priority::Background),
 ];
 
+/// The QoS priority a binding named, or an error naming what isn't one.
+fn priority_of(name: &str) -> Result<Priority, String> {
+    PRIORITIES
+        .iter()
+        .find(|(n, _)| *n == name)
+        .map(|(_, p)| *p)
+        .ok_or_else(|| format!("no priority `{name}`"))
+}
+
 /// Object options from JSON: `{"fields": {path: {"priority", "reliable", "ignoreIncoming",
 /// "lazy", "raw"}}, "rawMethods": [...], "rehydrate": bool}`, everything optional.
 fn object_options(text: &str) -> Result<ObjectOptions, String> {
@@ -111,11 +120,7 @@ fn object_options(text: &str) -> Result<ObjectOptions, String> {
         for (path, f) in fields {
             let priority = match f.get("priority").and_then(Json::as_str) {
                 None => Priority::default(),
-                Some(name) => PRIORITIES
-                    .iter()
-                    .find(|(n, _)| *n == name)
-                    .map(|(_, p)| *p)
-                    .ok_or_else(|| format!("no priority `{name}`"))?,
+                Some(name) => priority_of(name)?,
             };
             let flag = |name| f.get(name).and_then(Json::as_bool).unwrap_or(false);
             let field = FieldOptions {
@@ -340,7 +345,10 @@ impl Bridge {
             .map_err(fail)
     }
 
-    /// Send a raw sample on a field with its own encoding.
+    /// Send a raw sample on a field with its own encoding. `priority` and `reliable` override the
+    /// field's QoS for this sample alone; left out, the field's settings stand. The arguments are
+    /// flat because wasm-bindgen passes each one across on its own.
+    #[allow(clippy::too_many_arguments)]
     pub fn send_raw(
         &mut self,
         object: u32,
@@ -348,6 +356,8 @@ impl Bridge {
         payload: &[u8],
         encoding: &str,
         attachment: Option<Vec<u8>>,
+        priority: Option<&str>,
+        reliable: Option<bool>,
         now: f64,
     ) -> Result<(), String> {
         let id = self.objects.id(object)?;
@@ -356,9 +366,50 @@ impl Bridge {
             encoding: encoding.to_string(),
             attachment: attachment.map(Into::into),
         };
+        let over = QosOverride {
+            priority: priority.map(priority_of).transpose()?,
+            reliable,
+        };
         self.runtime
-            .with(ms(now), |s| s.send_raw(id, path, sample))
+            .with(ms(now), |s| s.send_raw_with(id, path, sample, over))
             .map_err(fail)
+    }
+
+    /// Send a field's value written the usual way (YAML), as a field hook's `send_value` does: the
+    /// bytes an ordinary write would send, with this sample's own attachment and QoS. A hooked
+    /// field keeps no value of its own: what goes out is what its hook sent.
+    #[allow(clippy::too_many_arguments)]
+    pub fn send_value(
+        &mut self,
+        object: u32,
+        path: &str,
+        value: &str,
+        attachment: Option<Vec<u8>>,
+        priority: Option<&str>,
+        reliable: Option<bool>,
+        now: f64,
+    ) -> Result<(), String> {
+        let id = self.objects.id(object)?;
+        let (field, schema) = self.field_schema(id, path)?;
+        let value = unwrap(value, &field, &schema)?;
+        let mut sample = spirisynq_core::wire::yaml_sample(&value).map_err(fail)?;
+        sample.attachment = attachment.map(Into::into);
+        let over = QosOverride {
+            priority: priority.map(priority_of).transpose()?,
+            reliable,
+        };
+        self.runtime
+            .with(ms(now), |s| s.send_raw_with(id, path, sample, over))
+            .map_err(fail)
+    }
+
+    /// Read a payload written the usual way (YAML): the value as `{"value", "marks"}`, as an
+    /// incoming one comes. A binding's `after_receive` calls this for a sample it wants decoded
+    /// the usual way rather than read as bytes.
+    pub fn yaml_decode(&self, payload: &[u8]) -> Result<String, String> {
+        spirisynq_yaml::parse_bytes(payload)
+            .map_err(fail)
+            .and_then(|value| wrap(&value).map(|json| json.to_string()))
     }
 
     /// A field's value, as `{"value", "marks"}`, or `null` if it has none.
@@ -852,6 +903,103 @@ mod tests {
     }
 
     #[test]
+    fn a_raw_sample_can_carry_its_own_qos() {
+        let (mut bridge, handle, _) = bridge_with_object();
+        // Left out, the field's own settings stand.
+        bridge
+            .send_raw(handle, "voltage", b"a", "text/plain", None, None, None, 0.0)
+            .expect("as the field has it");
+        // A name that isn't a preset is refused before anything goes out.
+        assert_eq!(
+            bridge.send_raw(
+                handle,
+                "voltage",
+                b"a",
+                "text/plain",
+                None,
+                Some("urgent"),
+                None,
+                0.0
+            ),
+            Err("no priority `urgent`".into())
+        );
+        // Given, they apply to this sample alone.
+        bridge
+            .send_raw(
+                handle,
+                "voltage",
+                b"b",
+                "text/plain",
+                None,
+                Some("background"),
+                Some(true),
+                1.0,
+            )
+            .expect("this sample with other QoS");
+    }
+
+    #[test]
+    fn a_field_value_can_be_sent_as_a_sample_of_its_own() {
+        let (mut bridge, handle, _) = bridge_with_object();
+        bridge
+            .send_value(
+                handle,
+                "voltage",
+                r#"{"value": 12.5}"#,
+                Some(b"note".to_vec()),
+                Some("background"),
+                Some(true),
+                0.0,
+            )
+            .expect("the hook's sample goes out");
+        // A hooked field keeps its sample, not a value: `field` sees none, and the sample - with
+        // this attachment - is what a new mirror is sent as the field's state.
+        let kept: Json =
+            serde_json::from_str(&bridge.field(handle, "voltage").expect("the owner has it"))
+                .expect("the bridge answers with JSON");
+        assert_eq!(kept["value"], json!(null));
+
+        assert_eq!(
+            bridge
+                .send_value(9, "voltage", "{}", None, None, None, 0.0)
+                .err(),
+            Some("no handle 9".into())
+        );
+        assert_eq!(
+            bridge
+                .send_value(handle, "voltage", "{}", None, Some("urgent"), None, 0.0)
+                .err(),
+            Some("no priority `urgent`".into())
+        );
+    }
+
+    #[test]
+    fn a_payload_written_the_usual_way_decodes_to_a_value() {
+        let bridge = bridge();
+        let json = |text: String| -> Json {
+            serde_json::from_str(&text).expect("the bridge answers with JSON")
+        };
+        assert_eq!(
+            json(
+                bridge
+                    .yaml_decode(br#"{"voltage": 12.5}"#)
+                    .expect("YAML reads")
+            )["value"],
+            json!({"voltage": 12.5})
+        );
+        // Bytes read back as text with their mark, so the binding's own reader takes them.
+        assert_eq!(
+            json(
+                bridge
+                    .yaml_decode("!!binary ag==".as_bytes())
+                    .expect("it reads")
+            )["value"],
+            "ag=="
+        );
+        assert!(bridge.yaml_decode(b"{").is_err(), "not YAML at all");
+    }
+
+    #[test]
     fn handles_are_issued_once_and_forgotten() {
         let mut handles: Handles<u32> = Handles::new();
         assert_eq!(handles.number(5), 1);
@@ -882,7 +1030,11 @@ mod tests {
         missing(bridge.close_object(9, 0.0));
         missing(bridge.set_field(9, "voltage", "{}", 0.0).map(|_| ()));
         missing(bridge.set_field_local(9, "voltage", "{}", 0.0).map(|_| ()));
-        missing(bridge.send_raw(9, "voltage", b"x", "text/plain", None, 0.0));
+        missing(
+            bridge
+                .send_raw(9, "voltage", b"x", "text/plain", None, None, None, 0.0)
+                .map(|_| ()),
+        );
         missing(bridge.subscribe(9, "voltage", 0.0).map(|_| ()));
         missing(bridge.unsubscribe(9, "voltage", 0.0).map(|_| ()));
         missing(bridge.rehydrate(9, 0.0));

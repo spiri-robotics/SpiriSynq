@@ -296,7 +296,7 @@ function base64(bytes: Uint8Array): string {
   return btoa(text);
 }
 
-function unbase64(text: string): Uint8Array<ArrayBuffer> {
+export function unbase64(text: string): Uint8Array<ArrayBuffer> {
   const raw = atob(text);
   const out = new Uint8Array(raw.length);
   for (let i = 0; i < raw.length; i++) out[i] = raw.charCodeAt(i);

@@ -136,11 +136,51 @@ impl Core {
         payload: &[u8],
         encoding: &str,
         attachment: Option<Vec<u8>>,
+        priority: Option<String>,
+        reliable: Option<bool>,
         now: f64,
     ) -> Result<(), JsError> {
         self.0
-            .send_raw(object, path, payload, encoding, attachment, now)
+            .send_raw(
+                object,
+                path,
+                payload,
+                encoding,
+                attachment,
+                priority.as_deref(),
+                reliable,
+                now,
+            )
             .map_err(js)
+    }
+
+    #[wasm_bindgen(js_name = sendValue)]
+    pub fn send_value(
+        &mut self,
+        object: u32,
+        path: &str,
+        value: &str,
+        attachment: Option<Vec<u8>>,
+        priority: Option<String>,
+        reliable: Option<bool>,
+        now: f64,
+    ) -> Result<(), JsError> {
+        self.0
+            .send_value(
+                object,
+                path,
+                value,
+                attachment,
+                priority.as_deref(),
+                reliable,
+                now,
+            )
+            .map_err(js)
+    }
+
+    #[wasm_bindgen(js_name = yamlDecode)]
+    pub fn yaml_decode(&self, payload: &[u8]) -> Result<String, JsError> {
+        self.0.yaml_decode(payload).map_err(js)
     }
 
     pub fn field(&self, object: u32, path: &str) -> Result<String, JsError> {

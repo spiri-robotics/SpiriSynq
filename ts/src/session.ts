@@ -16,13 +16,14 @@ import {
   parse,
   settingsOf,
   stringify,
+  unbase64,
   unwrap,
   wrap,
   type Describes,
   type Json,
   type StructLike,
 } from "./fields.js";
-import { fromSchema, type RemoteDef, type TypeDef } from "./types.js";
+import { fromSchema, type FieldHooks, type RemoteDef, type TypeDef } from "./types.js";
 
 // --- links ------------------------------------------------------------------------------------
 
@@ -446,18 +447,117 @@ class ObjectState {
     if (d === null) throw new TypeError(`${this.def.name} has no field \`${path}\``);
     if (settingsOf(d).onDemand) {
       throw new TypeError(
-        `${this.def.name}.${path}: an on-demand field travels as samples its owner sends, and sending a sample needs field hooks: isn't in this version`,
+        `${this.def.name}.${path}: an on-demand field travels as samples its owner sends, and sending those from TypeScript is after 1.0`,
       );
     }
+    const hooks = this.fieldHooks(path);
     let changed = true;
-    if (!settingsOf(d).skipSync) {
-      const text = wrap(value, d);
-      changed = this.session.with((core, now) =>
-        this.local ? core.setFieldLocal(this.handle, path, text, now) : core.setField(this.handle, path, text, now),
-      );
+    if (hooks === undefined) {
+      if (!settingsOf(d).skipSync) {
+        const text = wrap(value, d);
+        changed = this.session.with((core, now) =>
+          this.local ? core.setFieldLocal(this.handle, path, text, now) : core.setField(this.handle, path, text, now),
+        );
+      }
+    } else if (hooks.beforeSend !== undefined && !this.local && !settingsOf(d).skipSync) {
+      // A hooked field publishes nothing by itself: its own code sends the sample, and an
+      // assignment that sends nothing changes this copy alone.
+      this.sendHooked(path, value, hooks.beforeSend);
     }
     this.store(path, value, d);
     if (changed) this.changed(path);
+  }
+
+  /** The hooks a top-level field was declared with. A struct's fields have none in this version. */
+  private fieldHooks(path: string): FieldHooks | undefined {
+    const [name, ...rest] = path.split("/");
+    return rest.length === 0 ? this.def.parts.hooks[name] : undefined;
+  }
+
+  /** Publish a hooked field's write. `beforeSend` gets the value and a sample it sends exactly once,
+   * as bytes of its own encoding or written the usual way, with whatever QoS and attachment the
+   * call names. What the hook sends is all that goes out. */
+  private sendHooked(
+    path: string,
+    value: unknown,
+    beforeSend: (self: any, value: unknown, sample: unknown) => void,
+  ): void {
+    const d = describe(this.def, path) as Describes;
+    const out: ((core: Core, now: number) => void)[] = [];
+    let open = true;
+    const once = () => {
+      if (!open) throw new TypeError(`only a beforeSend sends its sample, once: ${path}`);
+      open = false;
+    };
+    const sample = {
+      payload: new Uint8Array(0),
+      encoding: "",
+      decode: (): unknown => {
+        throw new TypeError("only an afterReceive is given a sample to read");
+      },
+      send: (
+        payload: Uint8Array,
+        options?: {
+          encoding?: string;
+          attachment?: Uint8Array;
+          qos?: { priority: string };
+          reliability?: { reliable: boolean };
+        },
+      ) => {
+        once();
+        const encoding = options?.encoding ?? BYTES;
+        const attachment = options?.attachment ?? null;
+        const [priority, reliable] = qosOf(options);
+        out.push((core, now) =>
+          core.sendRaw(this.handle, path, payload, encoding, attachment, priority, reliable, now),
+        );
+      },
+      sendValue: (
+        v: unknown,
+        options?: { attachment?: Uint8Array; qos?: { priority: string }; reliability?: { reliable: boolean } },
+      ) => {
+        once();
+        const text = wrap(v, d);
+        const attachment = options?.attachment ?? null;
+        const [priority, reliable] = qosOf(options);
+        out.push((core, now) =>
+          core.sendValue(this.handle, path, text, attachment, priority, reliable, now),
+        );
+      },
+    };
+    beforeSend(this.instance, value, sample);
+    if (open) throw new TypeError(`${path}_beforeSend returned without sending`);
+    this.session.with((core, now) => {
+      for (const op of out) op(core, now);
+    });
+  }
+
+  /** Read a sample that arrived with its own encoding: its `afterReceive` makes the value this copy
+   * holds. `sample.decode()` reads one written the usual way. */
+  private readRaw(
+    path: string,
+    raw: { payload: string; encoding: string; attachment?: string },
+    d: Describes,
+    afterReceive: ((self: any, sample: unknown) => unknown) | undefined,
+  ): unknown {
+    // A raw notice only arrives for a field this copy asked for raw, which needs `afterReceive`, so
+    // this is the bug's wording rather than a case a test reaches.
+    if (afterReceive === undefined) {
+      throw new TypeError(`a \`${raw.encoding}\` sample, and this copy has no \`afterReceive\` to read it`);
+    }
+    const payload = unbase64(raw.payload);
+    const sample = {
+      payload,
+      encoding: raw.encoding,
+      ...(raw.attachment === undefined ? {} : { attachment: unbase64(raw.attachment) }),
+      decode: (): unknown => {
+        if (raw.encoding !== YAML) {
+          throw new TypeError(`a \`${raw.encoding}\` sample isn't written the usual way`);
+        }
+        return this.decodeText(path, this.session.with((core) => core.yamlDecode(payload)), d);
+      },
+    };
+    return afterReceive(this.instance, sample);
   }
 
   private store(path: string, value: unknown, d: Describes): void {
@@ -508,8 +608,29 @@ class ObjectState {
   /** A value that arrived, decoded: a followed link is mirrored, the field keeping its old
    * value until the mirror has its state. */
   private decode(path: string, n: Notice, d: Describes): unknown {
+    return this.decodeValue(
+      path,
+      n as unknown as { value: Json; marks?: { bytes?: (string | number)[][] } },
+      d,
+    );
+  }
+
+  /** A payload read the usual way: the text `Core.yamlDecode` answers with, taken as a value. */
+  private decodeText(path: string, text: string, d: Describes): unknown {
+    return this.decodeValue(
+      path,
+      JSON.parse(text) as { value: Json; marks?: { bytes?: (string | number)[][] } },
+      d,
+    );
+  }
+
+  private decodeValue(
+    path: string,
+    envelope: { value: Json; marks?: { bytes?: (string | number)[][] } },
+    d: Describes,
+  ): unknown {
     const follows: { path: string; topic: string; target: TypeDef }[] = [];
-    const value = unwrap(n as unknown as { value: Json; marks?: { bytes?: (string | number)[][] } }, d, (topic, target) => {
+    const value = unwrap(envelope, d, (topic, target) => {
       const v = this.link(topic, target);
       if (v instanceof Link) return v;
       follows.push({ path, topic, target: target! });
@@ -554,16 +675,36 @@ class ObjectState {
       case "incoming": {
         const d = describe(this.def, n.path);
         if (d === null) return;
+        const hooks = this.fieldHooks(n.path);
+        let value: unknown;
         if (n.raw !== undefined) {
-          this.emitBadData(n.path, "a value with its own encoding: field hooks aren't in this version");
-          return;
+          // A value that came with its own encoding goes to the field's `afterReceive`, which makes
+          // of it whatever this copy holds. Nothing read is applied: it's reported, as a value that
+          // didn't fit is.
+          try {
+            value = this.readRaw(
+              n.path,
+              n.raw as { payload: string; encoding: string; attachment?: string },
+              d,
+              hooks?.afterReceive,
+            );
+          } catch (e) {
+            this.emitBadData(n.path, `${n.path} is no value this copy can read: ${(e as Error).message}`);
+            return;
+          }
+        } else {
+          value = this.decode(n.path, n, d);
         }
-        const value = this.decode(n.path, n, d);
-        const text = stringify({ value: n.value, ...(n.marks !== undefined ? { marks: n.marks } : {}) } as Json);
-        // Apply in place, owner or mirror. A peer that could hear the write already has it, so no
-        // process puts it out again; what an owner's callbacks change publishes through the normal
-        // path, as Python's `_synq_incoming` does.
-        const changed = this.session.with((core, now) => core.setFieldLocal(this.handle, n.path, text, now));
+        let changed = true;
+        if (n.raw === undefined && hooks === undefined) {
+          const text = stringify({ value: n.value, ...(n.marks !== undefined ? { marks: n.marks } : {}) } as Json);
+          // Apply in place, owner or mirror. A peer that could hear the write already has it, so no
+          // process puts it out again; what an owner's callbacks change publishes through the normal
+          // path, as Python's `_synq_incoming` does.
+          changed = this.session.with((core, now) => core.setFieldLocal(this.handle, n.path, text, now));
+        }
+        // A hooked field holds the sample its own code sent, which only the sender keeps, so a value
+        // read by `afterReceive` goes straight into this copy.
         this.store(n.path, value, d);
         if (!changed && n.origin !== "rehydrate") return;
         const field = n.path.split("/")[0];
@@ -867,6 +1008,23 @@ export async function mirrorObject(def: TypeDef, topic: string, followLinks: boo
 }
 
 /** The core's options for a type's fields: their settings. */
+/** The encoding a value travels in when nothing else was chosen (rust/spirisynq-core/src/wire.rs). */
+const YAML = "application/yaml";
+
+/** How a sample of plain bytes is encoded when its `beforeSend` names none. */
+const BYTES = "zenoh/bytes";
+
+/** The QoS a sample's options name for this one value: either half may be left out, and what's
+ * left out stays the field's. */
+interface SampleQos {
+  readonly qos?: { readonly priority: string };
+  readonly reliability?: { readonly reliable: boolean };
+}
+
+function qosOf(o: SampleQos | undefined): [string | null, boolean | null] {
+  return [o?.qos?.priority ?? null, o?.reliability?.reliable ?? null];
+}
+
 function objectOptions(def: TypeDef): string {
   const fields: Record<string, object> = {};
   const add = (prefix: string, map: Record<string, Describes>) => {
@@ -874,12 +1032,16 @@ function objectOptions(def: TypeDef): string {
       const s = settingsOf(d);
       const key = `${prefix}${s.onDemand ? "@" : ""}${name}`;
       if (s.skipSync) continue;
-      fields[key] = {
+      const field: { [k: string]: unknown } = {
         priority: s.priority,
         reliable: s.reliable,
         ignoreIncoming: s.ignoreIncoming,
         lazy: s.lazy,
       };
+      // A field with `afterReceive` gets the sample as it arrived, in whatever encoding its sender
+      // chose, rather than a value the core decoded.
+      if (prefix === "" && def.parts.hooks[name]?.afterReceive !== undefined) field.raw = true;
+      fields[key] = field;
       const st = structOf(d);
       if (st !== null && !st.isFrozen) add(`${key}/`, st.fieldMap);
     }
