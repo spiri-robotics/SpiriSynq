@@ -257,6 +257,16 @@ def test_bash_answers_relative_to_its_word_after_an_equals(fake):
     assert bash("synq topic call host/robot/@move ga", "ga") == ["gait="]
 
 
+def test_bash_answers_from_the_whole_word_when_its_split_is_not_one_readline_shares(fake):
+    # A GitHub runner's bash made "mo" the word of "host/robot/@mo" (its COMP_WORDBREAKS has `@`)
+    # and then replaced text from before the `@`, leaving "host/robot/move": readline doesn't break
+    # at `@`, so only an answer carrying the whole argument lands in place. Measured in run
+    # 47546471935, job 145756101600.
+    assert bash("synq topic call host/robot/@mo", "mo") == ["host/robot/@move"]
+    # ... and every candidate carries the path, so bash's own common-prefix insert stays aligned.
+    assert bash("synq topic watch host/ro", "ro") == ["host/robot", "host/robot/"]
+
+
 def test_bash_fallback_reads_the_environment_and_starts_the_server(cache, monkeypatch, started):
     monkeypatch.setenv("COMP_LINE", "synq topic watch ho")
     monkeypatch.setenv("COMP_CUR", "ho")

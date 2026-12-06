@@ -398,8 +398,15 @@ fi
 )
 
 
+#: What readline breaks a word at. bash splits a line at its ``COMP_WORDBREAKS``, which a distro's
+#: profile can set differently from these, and then the two disagree about where an inserted answer
+#: replaces text: splitting follows ``COMP_WORDBREAKS``, insertion follows these characters.
+SHARED_BREAKS = frozenset(" \t\n\"'`><=;|&({")
+
+
 class BashComplete(typer_shells.BashComplete):
-    """Takes the raw line up to the cursor, and answers relative to bash's last word.
+    """Takes the raw line up to the cursor, and answers relative to bash's last word - where that
+    word begins at a character readline breaks at too (see :data:`SHARED_BREAKS`).
 
     ``request`` is ``(line, cur)``: the server sets it, the fallback reads them from
     the environment. A script from Typer's ``--install-completion`` sets neither,
@@ -431,8 +438,15 @@ class BashComplete(typer_shells.BashComplete):
     def complete(self) -> str:
         args, incomplete = self.get_completion_args()
         _, cur = self.get_request() or ("", incomplete)
-        # What bash split off before its word: "mode=" for "mode=fa", whose word is "fa".
+        # What bash cut before its word: "gait=" for "gait=w", whose word is "w", and "gait" when
+        # its word is the "=" itself. Cut an answer back by that much only where a character
+        # readline breaks at sits at the split, since readline decides what an answer replaces. A
+        # profile can add e.g. `@` to COMP_WORDBREAKS without readline breaking there: the word is
+        # then "mo" of "host/robot/@mo", and only the whole argument lands in place.
         split_off = incomplete[: len(incomplete) - len(cur)] if incomplete.endswith(cur) else ""
+        before = incomplete[len(split_off) - 1 : len(split_off)]
+        if cur[:1] not in SHARED_BREAKS and before not in SHARED_BREAKS:
+            split_off = ""
         values = [item.value for item in self.get_completions(args, incomplete)]
         return "\n".join(v.removeprefix(split_off) for v in values if v.startswith(split_off))
 

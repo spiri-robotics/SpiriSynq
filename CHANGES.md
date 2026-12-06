@@ -745,6 +745,12 @@
   without it. Declaring `click>=8.3.3` directly keeps the CLI working regardless
   of what `typer` happens to declare.
 
+- **An answer that lands where the shell puts one.** A GitHub runner's bash split
+  `host/completion/robot/@mo` at the `@` - its `COMP_WORDBREAKS` has it - and then inserted what
+  came back from before the `@`, because readline doesn't break there: the line ended up reading
+  `host/completion/robot/move`. An answer is now cut back to bash's word only where a character
+  readline breaks at sits at that split; otherwise it carries the whole argument.
+
 ### Improvements
 
 - **`RpcException` now includes the topic in the error message.**
