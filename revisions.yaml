@@ -28,3 +28,62 @@ revisions:
     #
     # Remove this line to issue the revision.
     draft: true
+  - revision: "0.2"
+    date: 2026-11-11
+    summary: Rewritten as the specification of SpiriSynq v2, ahead of its implementation.
+    author: Spiri Robotics
+    draft: true
+  - revision: "0.3"
+    date: 2026-11-17
+    summary: >-
+      Describes 1.0.0rc1, the first release of v2: marks what isn't in it yet, and documents the
+      synq command line again, and QoS for one value.
+    author: Spiri Robotics
+    draft: true
+  - revision: "0.4"
+    date: 2026-11-18
+    summary: >-
+      Adds the design and background of SpiriSynq, and the specification of its wire protocol.
+    author: Spiri Robotics
+    draft: true
+  - revision: "0.5"
+    date: 2026-11-23
+    summary: >-
+      Turns the Python pages into a guide for every language, with an example tab per language,
+      specifies TypeScript, a full language that declares types, in its own tabs, specifies
+      sharing a type between projects and languages as its exported schema, and specifies where
+      Python delivers changes: a thread pool, or an asyncio loop.
+    author: Spiri Robotics
+    draft: true
+  - revision: "0.6"
+    date: 2026-11-28
+    summary: >-
+      Puts a field's settings in its type's schema, so a type built from the schema handles each
+      field as its declaration says, and documents building a class from a schema. A remote
+      method's key starts with `@`, so no wildcard query reaches a method unless it names it.
+    author: Spiri Robotics
+    draft: true
+  - revision: "0.7"
+    date: 2026-11-28
+    summary: >-
+      Documents generating code from schema files, `--check` for it, building types that link to
+      each other together, and the links `synq.fromSchema` takes.
+    author: Spiri Robotics
+    draft: true
+  - revision: "0.9"
+    date: 2026-12-01
+    summary: >-
+      Names this release SpiriSynq 1.0 and the Python-only releases before it 0.x, in the docs,
+      the changelog and the code comments, and the unbuilt old docs directory becomes
+      `docs-0.x/`. No behaviour changes.
+    author: Spiri Robotics
+    draft: true
+  - revision: "0.10"
+    date: 2026-12-01
+    summary: >-
+      Every process applies every field write in arrival order; the authoritative object answers
+      queries and holds the liveliness token, but is no longer a referee for writes. `x-ignore-incoming`
+      keeps the other processes' writes off one field on owners and mirrors alike. The design,
+      overview, protocol and objects pages say so.
+    author: Spiri Robotics
+    draft: true

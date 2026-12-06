@@ -1,0 +1,211 @@
+"""A Python peer for the TypeScript package's tests, driven by JSON lines on stdin.
+
+It owns and mirrors objects of the types below, or of types given by their schemas, and prints
+what happens: `ready`, then a line per answer or event, each `<word> <JSON>`.
+"""
+
+import base64
+import json
+import sys
+import threading
+import time
+from collections.abc import Iterator
+from dataclasses import dataclass, field, fields
+
+from inventory import Crate, Depot, Rack
+
+from SpiriSynq import _core
+from SpiriSynq.link import Link
+from SpiriSynq.remote_callables import remote_method
+from SpiriSynq.schema import class_from_schema, get_schema
+from SpiriSynq.session import Session
+from SpiriSynq.syncable_objects import SubSyncableDataclass, SyncableObject
+
+
+@dataclass
+class Gps(SubSyncableDataclass):
+    latitude: float = 0.0
+    longitude: float = 0.0
+
+
+@dataclass
+class Battery(SyncableObject):
+    synq_type_id = "3f1c9a2e-5b7d-4e8f-a1c3-6d9b2e4f7a10:1"
+    voltage: float = 12.5
+    cells: list[float] = field(default_factory=list)
+    label: str = ""
+    raw: bytes = b""
+    tags: set[str] = field(default_factory=set)
+    counts: dict[str, int] = field(default_factory=dict)
+    gps: Gps = field(default_factory=Gps)
+
+    @remote_method
+    def set_limit(self, percent: int) -> int:
+        self.label = f"limit {percent}"
+        return percent
+
+    @remote_method
+    def count_down(self, start: int = 3) -> Iterator[int]:
+        yield from range(start, -1, -1)
+
+    @remote_method
+    def fail(self) -> None:
+        raise ValueError("no")
+
+    @remote_method
+    def wait(self, seconds: float = 1.0) -> None:
+        time.sleep(seconds)
+
+
+# The inventory types are owned by name, so their methods have Python code behind them.
+TYPES = {"Battery": Battery, "Crate": Crate, "Depot": Depot, "Rack": Rack}
+objects: dict[str, SyncableObject] = {}
+watchers: dict[str, object] = {}
+node: object | None = None  # the session's zenoh node, for watches
+
+
+def plain(value):
+    """A value as JSON: bytes as `{"bytes": base64}`, sets sorted, structs as their fields."""
+    if isinstance(value, bytes):
+        return {"bytes": base64.b64encode(value).decode()}
+    if isinstance(value, (set, frozenset)):
+        return sorted(plain(v) for v in value)
+    if isinstance(value, (list, tuple)):
+        return [plain(v) for v in value]
+    if isinstance(value, dict):
+        return {str(k): plain(v) for k, v in value.items()}
+    if isinstance(value, SyncableObject):
+        return {"object": value.synq_absolute_path}
+    if isinstance(value, Link):
+        return {"link": value.topic}
+    if isinstance(value, int) and not isinstance(value, bool) and abs(value) > 2**53 - 1:
+        # Beyond what JSON numbers carry exactly in JavaScript: the digits as text.
+        return {"bigint": str(value)}
+    if hasattr(value, "__dataclass_fields__"):
+        # `fields()`, not `__dataclass_fields__`: the pseudo-fields of a syncable class
+        # (`events`, the `synq_` options) are in the latter, and a signal group isn't JSON.
+        return {f.name: plain(getattr(value, f.name)) for f in fields(value)}
+    return value
+
+
+def native(value):
+    """JSON as a Python value, at any depth: a link in a list needs converting too."""
+    if isinstance(value, dict):
+        if set(value) == {"bytes"}:
+            return base64.b64decode(value["bytes"])
+        if set(value) == {"link"}:
+            return Link(value["link"])
+        if set(value) == {"bigint"}:
+            return int(value["bigint"])
+        return {k: native(v) for k, v in value.items()}
+    if isinstance(value, list):
+        return [native(v) for v in value]
+    return value
+
+
+def schemas_of() -> dict[str, type]:
+    """The peer's own types, by schema `$id`, so a built class can follow a link to one."""
+    return {get_schema(cls)["$id"]: cls for cls in TYPES.values()}
+
+
+def say(word: str, value=None) -> None:
+    print(word, json.dumps(plain(value)), flush=True)
+
+
+def main() -> None:
+    global node
+    session = Session(
+        base_topic="py",
+        config={
+            "connect": {"endpoints": [sys.argv[1]]},
+            "scouting": {"multicast": {"enabled": False}},
+        },
+    )
+    session.as_default().__enter__()
+    node = session.node
+    print("ready", flush=True)
+    say("schema", {name: get_schema(t) for name, t in TYPES.items()})
+    for line in sys.stdin:
+        op = json.loads(line)
+        try:
+            run(op)
+        except Exception as e:  # noqa: BLE001
+            say("error", {"kind": type(e).__name__, "message": str(e)})
+
+
+def run(op: dict) -> None:
+    kind = op["op"]
+    if kind in ("own", "mirror"):
+        cls = TYPES.get(op.get("type")) or class_from_schema(op["schema"], schemas_of())
+        name = op["name"]
+        if kind == "own":
+            obj = cls(
+                op["topic"],
+                synq_authoritive=True,
+                **{k: native(v) for k, v in op.get("values", {}).items()},
+            )
+        else:
+            obj = cls.from_topic(op["topic"])
+        objects[name] = obj
+
+        def report(field: str):
+            # A field's signal emits (new, old), so take the first value and name the field
+            # itself: a default argument would be filled by the second value instead.
+            def changed(*values: object) -> None:
+                say("changed", [name, field, values[0]])
+
+            return changed
+
+        for f in op.get("watch", []):
+            getattr(obj.events, f).connect(report(f))
+        say("done", obj.synq_absolute_path)
+    elif kind == "set":
+        setattr(objects[op["name"]], op["field"], native(op["value"]))
+        say("done")
+    elif kind == "setsub":
+        setattr(getattr(objects[op["name"]], op["field"]), op["sub"], native(op["value"]))
+        say("done")
+    elif kind == "get":
+        say("value", getattr(objects[op["name"]], op["field"]))
+    elif kind == "call":
+        method = getattr(objects[op["name"]], op["method"])
+        result = method(**native(op.get("args", {})))
+        if op.get("stream"):
+            result = list(result)
+        say("result", result)
+    elif kind == "close":
+        objects.pop(op["name"]).close()
+        say("done")
+    elif kind == "alive":
+        obj = objects[op["name"]]
+        want, alive = op["alive"], obj.synq_alive
+        for _ in range(100):
+            if bool(alive) == want:
+                break
+            time.sleep(0.05)
+            alive = obj.synq_alive
+        say("alive", [op["name"], bool(alive)])
+    elif kind == "raw":
+        # A sample in an encoding of the caller's choosing, or one the copy can't parse: this is
+        # what arrives for a field whose value travels as bytes.
+        obj = objects[op["name"]]
+        sample = _core.Sample(op["text"].encode(), op["encoding"])
+        obj.synq_session.node.send_raw(obj._synq_id, type(obj).synq_key_of(op["field"]), sample)
+        say("done")
+    elif kind == "watchkey":
+        # A bare watch on a key: how many puts one write actually makes.
+        watchers[op["name"]] = node.watch(op["key"])
+        say("done")
+    elif kind == "samples":
+        watch = watchers[op["name"]]
+        seen = []
+        while (sample := watch.recv(float(op.get("wait", 0.5)))) is not None:
+            seen.append(sample.payload.decode())
+        say("samples", seen)
+    elif kind == "exit":
+        sys.exit(0)
+
+
+if __name__ == "__main__":
+    threading.current_thread().name = "peer"
+    main()

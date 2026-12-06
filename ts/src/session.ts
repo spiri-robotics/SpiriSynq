@@ -1,0 +1,889 @@
+// The session: the core over a WebSocket, objects and their fields, calls, and the notices that
+// drive them.
+//
+// Everything runs on the page's event loop. Batches go out as soon as the core has them;
+// notices are handled in a microtask after the code that caused them, never in the middle of
+// it, and signal handlers each run in a microtask of their own.
+
+import type { AnyType } from "./api.js";
+import { Core, loadCore } from "./core.js";
+import { RpcError, TimeoutError } from "./errors.js";
+import {
+  Field,
+  asField,
+  defaultOf,
+  isStruct,
+  parse,
+  settingsOf,
+  stringify,
+  unwrap,
+  wrap,
+  type Describes,
+  type Json,
+  type StructLike,
+} from "./fields.js";
+import { fromSchema, type RemoteDef, type TypeDef } from "./types.js";
+
+// --- links ------------------------------------------------------------------------------------
+
+/** A link to the object at `topic`, not (yet) mirrored. */
+export class Link<Ty extends AnyType = AnyType> {
+  declare private readonly linksTo?: Ty;
+
+  constructor(readonly topic: string) {}
+
+  /** The mirror of the object it links to, as `type`. */
+  resolve(type: TypeDef): Promise<any> {
+    return type.mirror(this.topic);
+  }
+}
+
+/** A link whose object didn't answer when it was followed. */
+export class ObjectNotFound<Ty extends AnyType = AnyType> extends Link<Ty> {
+  constructor(
+    topic: string,
+    private readonly target: TypeDef,
+  ) {
+    super(topic);
+  }
+
+  /** Try again. */
+  rebind(): Promise<any> {
+    return this.target.mirror(this.topic);
+  }
+}
+
+// --- the session ------------------------------------------------------------------------------
+
+export interface OpenOptions {
+  /** The peer's endpoint, `ws/host:port` (or a `ws://` URL), or a list to try in turn. */
+  connect: string | string[];
+  /** This page's base topic, for topics starting with `./`. */
+  baseTopic?: string;
+  /** The default time a remote call may take, in milliseconds. */
+  callTimeout?: number;
+  /** Where the core's WebAssembly comes from, if not beside its glue. */
+  wasm?: BufferSource | URL | string;
+}
+
+function url(endpoint: string): string {
+  const m = /^(wss?)\/(.*)$/.exec(endpoint);
+  return m === null ? endpoint : `${m[1]}://${m[2]}`;
+}
+
+function randomBytes(n: number): Uint8Array {
+  return crypto.getRandomValues(new Uint8Array(n));
+}
+
+type Notice = { kind: string; [k: string]: any };
+
+let current: Session | null = null;
+
+/** The session `synq.open` opened. */
+export function session(): Session {
+  if (current === null) throw new Error("no session: call synq.open first");
+  return current;
+}
+
+export async function open(options: OpenOptions): Promise<Session> {
+  await loadCore(options.wasm);
+  const endpoints = Array.isArray(options.connect) ? options.connect : [options.connect];
+  let last: unknown = null;
+  for (const endpoint of endpoints) {
+    try {
+      const s = await Session.connect(url(endpoint), options);
+      current?.close();
+      current = s;
+      return s;
+    } catch (e) {
+      last = e;
+    }
+  }
+  throw last;
+}
+
+export class Session {
+  readonly core: Core;
+  readonly baseTopic: string | undefined;
+  readonly callTimeout: number;
+  private readonly socket: WebSocket;
+  private readonly types = new Map<TypeDef, number>();
+  private readonly objects = new Map<number, ObjectState>();
+  private readonly requests = new Map<number, (n: Notice) => void>();
+  private readonly mirrors = new Map<string, Promise<any>>();
+  private readonly notices: Notice[] = [];
+  private draining = false;
+  private timer: ReturnType<typeof setTimeout> | null = null;
+  private connected: (() => void) | null = null;
+
+  private constructor(socket: WebSocket, options: OpenOptions) {
+    this.socket = socket;
+    this.baseTopic = options.baseTopic;
+    this.callTimeout = options.callTimeout ?? 10_000;
+    this.core = new Core(randomBytes(16), new Uint32Array(randomBytes(4).buffer)[0] & 0x0fffffff, performance.now());
+  }
+
+  static connect(address: string, options: OpenOptions): Promise<Session> {
+    return new Promise((resolve, reject) => {
+      const socket = new WebSocket(address);
+      socket.binaryType = "arraybuffer";
+      const s = new Session(socket, options);
+      s.connected = () => resolve(s);
+      socket.onopen = () => s.flush();
+      socket.onerror = () => reject(new Error(`can't connect to ${address}`));
+      socket.onclose = () => {
+        reject(new Error(`${address} closed the connection`));
+        s.core.close(performance.now());
+        s.flush();
+      };
+      socket.onmessage = (event: MessageEvent) => {
+        s.core.receive(new Uint8Array(event.data as ArrayBuffer), performance.now());
+        s.flush();
+      };
+    });
+  }
+
+  /** This session's zenoh id. */
+  get zid(): string {
+    return this.core.zid();
+  }
+
+  /** Send what the core has, take its notices, and set the timer for its next deadline. */
+  flush(): void {
+    if (this.socket.readyState === WebSocket.OPEN) {
+      for (let batch = this.core.pollOutput(); batch !== undefined; batch = this.core.pollOutput()) {
+        this.socket.send(batch as Uint8Array<ArrayBuffer>);
+      }
+    }
+    if (this.connected !== null && this.core.connected()) {
+      this.connected();
+      this.connected = null;
+    }
+    for (let n = this.core.pollNotice(); n !== undefined; n = this.core.pollNotice()) {
+      this.notices.push(parse(n));
+    }
+    if (this.notices.length > 0 && !this.draining) {
+      this.draining = true;
+      queueMicrotask(() => this.drain());
+    }
+    if (this.timer !== null) clearTimeout(this.timer);
+    if (this.core.closed() === undefined) {
+      const wait = Math.max(0, this.core.nextDeadline() - performance.now());
+      this.timer = setTimeout(() => {
+        this.timer = null;
+        this.core.tick(performance.now());
+        this.flush();
+      }, wait);
+    }
+  }
+
+  private drain(): void {
+    this.draining = false;
+    for (let n = this.notices.shift(); n !== undefined; n = this.notices.shift()) {
+      if ("request" in n) {
+        this.requests.get(n.request)?.(n);
+        if (n.kind === "ended") this.requests.delete(n.request);
+      } else {
+        this.objects.get(n.object)?.notice(n);
+      }
+    }
+  }
+
+  /** Run `f` on the core, then flush what it caused. */
+  with<R>(f: (core: Core, now: number) => R): R {
+    try {
+      return f(this.core, performance.now());
+    } finally {
+      this.flush();
+    }
+  }
+
+  /** Close every object and the connection. */
+  close(): void {
+    for (const object of [...this.objects.values()]) object.close();
+    this.core.close(performance.now());
+    this.flush();
+    if (this.timer !== null) clearTimeout(this.timer);
+    this.socket.close();
+    if (current === this) current = null;
+  }
+
+  typeHandle(def: TypeDef): number {
+    let handle = this.types.get(def);
+    if (handle === undefined) {
+      try {
+        // `stringify`, not JSON.stringify: an int64 field's default is a bigint, which
+        // JSON.stringify refuses to write.
+        handle = this.core.addType(stringify(def.schema));
+      } catch (e) {
+        throw new TypeError(`${def.name}: ${(e as Error).message}`);
+      }
+      this.types.set(def, handle);
+    }
+    return handle;
+  }
+
+  /** `topic` with a leading `./` under the base topic; an owner's under it always. */
+  absolute(topic: string, owner: boolean): string {
+    const relative = topic.startsWith("./");
+    if (this.baseTopic === undefined) {
+      if (relative) throw new Error(`${topic}: a topic starting with ./ needs a baseTopic in synq.open`);
+      return topic;
+    }
+    if (relative) return `${this.baseTopic}/${topic.slice(2)}`;
+    return owner ? `${this.baseTopic}/${topic}` : topic;
+  }
+
+  register(object: ObjectState): void {
+    this.objects.set(object.handle, object);
+  }
+
+  unregister(object: ObjectState): void {
+    this.objects.delete(object.handle);
+  }
+
+  /** Listen for a request's notices until it ends. */
+  request(handle: number, listener: (n: Notice) => void): void {
+    this.requests.set(handle, listener);
+  }
+
+  /** The mirror of `topic` as `type`, shared by every link to it in this session. */
+  mirrorFor(type: TypeDef, topic: string): Promise<any> {
+    const key = `${type.typeId} ${topic}`;
+    let m = this.mirrors.get(key);
+    if (m === undefined) {
+      m = type.mirror(topic);
+      this.mirrors.set(key, m);
+      m.catch(() => this.mirrors.delete(key));
+    }
+    return m;
+  }
+
+  /** Every object (of `type`, under `prefix`) as it answers, for up to `timeout` ms. */
+  async *listTopics(options: { type?: TypeDef | string; prefix?: string; timeout?: number } = {}): AsyncIterable<{
+    topic: string;
+    type: string;
+    owner: string;
+  }> {
+    const type = options.type;
+    const id = typeof type === "object" ? type.typeId : type !== undefined && type.includes(":") ? type : undefined;
+    const name = typeof type === "string" && !type.includes(":") ? type : undefined;
+    const found = new Stream<{ topic: string; type: string; owner: string }>();
+    const handle = this.with((core, now) => core.discover(options.prefix, id, now));
+    const timer = setTimeout(() => found.end(), options.timeout ?? 2000);
+    this.request(handle, (n) => {
+      if (n.kind === "discovered") {
+        if (name === undefined || n.type === name || n.type.endsWith(`.${name}`)) {
+          found.push({ topic: n.topic, type: n.type, owner: n.owner });
+        }
+      } else if (n.kind === "ended") {
+        found.end();
+      }
+    });
+    try {
+      yield* found;
+    } finally {
+      clearTimeout(timer);
+    }
+  }
+
+  /** A mirror of `topic`, typed by the schema its owner serves. */
+  async mirrorUntyped(topic: string): Promise<any> {
+    const schema = await new Promise<Json>((resolve, reject) => {
+      const handle = this.with((core, now) => core.fetchSchema(topic, now));
+      this.request(handle, (n) => {
+        if (n.kind === "schema") {
+          if (n.error !== undefined) reject(new RpcError(n.error.kind, n.error.message));
+          else resolve(n.schema);
+        } else if (n.kind === "ended" && n.end !== "done") {
+          reject(new TimeoutError(`${topic} didn't answer with its schema`));
+        }
+      });
+    });
+    return fromSchema(schema).mirror(topic);
+  }
+}
+
+/** Values handed over as they come, to be taken with `for await`. */
+class Stream<T> implements AsyncIterable<T> {
+  private readonly items: T[] = [];
+  private failure: unknown = null;
+  private done = false;
+  private wake: (() => void) | null = null;
+
+  push(item: T): void {
+    this.items.push(item);
+    this.wake?.();
+  }
+
+  fail(e: unknown): void {
+    this.failure = e;
+    this.end();
+  }
+
+  end(): void {
+    this.done = true;
+    this.wake?.();
+  }
+
+  async *[Symbol.asyncIterator](): AsyncIterator<T> {
+    for (;;) {
+      if (this.items.length > 0) {
+        yield this.items.shift()!;
+      } else if (this.done) {
+        if (this.failure !== null) throw this.failure;
+        return;
+      } else {
+        await new Promise<void>((r) => (this.wake = r));
+        this.wake = null;
+      }
+    }
+  }
+}
+
+// --- objects ----------------------------------------------------------------------------------
+
+/** The description of the field at `path`, `gps/latitude` included. */
+function describe(def: TypeDef, path: string): Describes | null {
+  let fields: Record<string, Describes> = def.parts.fieldMap;
+  let d: Describes | null = null;
+  for (const name of path.split("/")) {
+    d = fields[name] ?? null;
+    if (d === null) return null;
+    const f = asField(d);
+    const s = isStruct(f) ? f : f instanceof Field && f.kind === "struct" ? (f.item as StructLike) : null;
+    fields = s?.fieldMap ?? {};
+  }
+  return d;
+}
+
+function structOf(d: Describes): StructLike | null {
+  const f = asField(d);
+  if (isStruct(f)) return f;
+  return f instanceof Field && f.kind === "struct" ? (f.item as StructLike) : null;
+}
+
+type Listener = (...args: any[]) => unknown;
+
+/** Run each, in a microtask of its own, so none runs in the middle of other code. */
+function signal(listeners: Iterable<Listener>, ...args: unknown[]): void {
+  for (const l of listeners) {
+    queueMicrotask(() => {
+      const r = l(...args);
+      if (r instanceof Promise) r.catch((e) => queueMicrotask(() => { throw e; }));
+    });
+  }
+}
+
+/** An open object: an owner or a mirror, its fields' values, and who listens to them. */
+class ObjectState {
+  readonly values: Record<string, unknown> = {};
+  readonly instance: any;
+  private readonly signals = new Map<string, Set<Listener>>();
+  private readonly every = new Set<Listener>();
+  private readonly aliveListeners = new Set<Listener>();
+  private readonly badData = new Set<Listener>();
+  private readonly listeners = new Set<Listener>();
+  /** Owner callbacks running, so setting the watched field inside one doesn't run it again. */
+  private readonly running = new Set<string>();
+  /** Inside a mirror callback: what it sets changes only this copy. */
+  private local = false;
+  /** Storing a value this copy already has, so its struct proxies don't publish it again. */
+  private storing = false;
+  /** Building a new owner: the values it starts with are set, not changed, so no callback runs. */
+  constructing = false;
+  private pendingLinks: Promise<unknown>[] = [];
+  alive = false;
+  closed = false;
+  rehydrated: ((complete: boolean) => void) | null = null;
+
+  constructor(
+    readonly session: Session,
+    readonly def: TypeDef,
+    readonly handle: number,
+    readonly topic: string,
+    readonly owner: boolean,
+    readonly followLinks: boolean,
+  ) {
+    this.instance = Object.create(prototypeOf(def));
+    Object.defineProperty(this.instance, "synq", { value: this.api(), enumerable: false });
+    for (const [name, d] of Object.entries(def.parts.fieldMap)) {
+      this.values[name] = this.watch(name, defaultOf(d), d);
+    }
+    session.register(this);
+  }
+
+  /** A struct value that publishes its fields as they're set, unless frozen. */
+  private watch(path: string, value: unknown, d: Describes): unknown {
+    const s = structOf(d);
+    if (s === null || value === null || value === undefined || typeof value !== "object") return value;
+    const fields = value as Record<string, unknown>;
+    for (const [k, sub] of Object.entries(s.fieldMap)) {
+      fields[k] = this.watch(`${path}/${k}`, fields[k] ?? defaultOf(sub), sub);
+    }
+    if (s.isFrozen) return Object.freeze(fields);
+    return new Proxy(fields, {
+      set: (target, key, v) => {
+        // A value this copy already has is stored straight in: publishing it again would come
+        // back as another write, and the two copies would answer each other forever.
+        if (this.storing || typeof key !== "string" || !(key in s.fieldMap)) {
+          return Reflect.set(target, key, v);
+        }
+        this.set(`${path}/${key}`, v);
+        return true;
+      },
+    });
+  }
+
+  get(name: string): unknown {
+    return this.values[name];
+  }
+
+  /** Set a field, or a struct's field by its path: on an owner it's published, on a mirror
+   * written to the owner, and inside a mirror callback only this copy changes. */
+  set(path: string, value: unknown): void {
+    const d = describe(this.def, path);
+    if (d === null) throw new TypeError(`${this.def.name} has no field \`${path}\``);
+    if (settingsOf(d).onDemand) {
+      throw new TypeError(
+        `${this.def.name}.${path}: an on-demand field travels as samples its owner sends, and sending a sample needs field hooks: isn't in this version`,
+      );
+    }
+    let changed = true;
+    if (!settingsOf(d).skipSync) {
+      const text = wrap(value, d);
+      changed = this.session.with((core, now) =>
+        this.local ? core.setFieldLocal(this.handle, path, text, now) : core.setField(this.handle, path, text, now),
+      );
+    }
+    this.store(path, value, d);
+    if (changed) this.changed(path);
+  }
+
+  private store(path: string, value: unknown, d: Describes): void {
+    const names = path.split("/");
+    const last = names.pop()!;
+    let holder: Record<string, unknown> = this.values;
+    for (const n of names) holder = holder[n] as Record<string, unknown>;
+    const watched = this.watch(path, value, d);
+    this.storing = true;
+    try {
+      if (holder === this.values) {
+        this.values[last] = watched;
+      } else {
+        Reflect.set(holder, last, watched);
+      }
+    } finally {
+      this.storing = false;
+    }
+  }
+
+  /** After a field changed: owner callbacks, then signals. */
+  private changed(path: string): void {
+    if (this.constructing) return;
+    const field = path.split("/")[0];
+    if (this.owner) this.callbacks(this.def.parts.onOwner, field);
+    signal(this.signals.get(field) ?? [], this.values[field]);
+    signal(this.every, field, this.values[field]);
+  }
+
+  private callbacks(list: readonly { name: string; fields: string[]; fn: Listener }[], field: string): void {
+    for (const cb of list) {
+      if (!cb.fields.includes(field) || this.running.has(cb.name)) continue;
+      this.running.add(cb.name);
+      try {
+        if (cb.fields.length > 1) cb.fn(this.instance, this.values[field], field);
+        else cb.fn(this.instance, this.values[field]);
+      } finally {
+        this.running.delete(cb.name);
+      }
+    }
+  }
+
+  private link = (topic: string, target: TypeDef | null): unknown => {
+    if (target === null || !this.followLinks || this.owner) return new Link(topic);
+    return { pending: topic, target };
+  };
+
+  /** A value that arrived, decoded: a followed link is mirrored, the field keeping its old
+   * value until the mirror has its state. */
+  private decode(path: string, n: Notice, d: Describes): unknown {
+    const follows: { path: string; topic: string; target: TypeDef }[] = [];
+    const value = unwrap(n as unknown as { value: Json; marks?: { bytes?: (string | number)[][] } }, d, (topic, target) => {
+      const v = this.link(topic, target);
+      if (v instanceof Link) return v;
+      follows.push({ path, topic, target: target! });
+      return new Link(topic);
+    });
+    for (const f of follows) this.follow(f.path, f.topic, f.target, value);
+    return value;
+  }
+
+  private follow(path: string, topic: string, target: TypeDef, value: unknown): void {
+    const p = this.session
+      .mirrorFor(target, topic)
+      .then(
+        (mirror) => mirror,
+        () => new ObjectNotFound(topic, target),
+      )
+      .then((resolved) => {
+        if (this.closed) return;
+        const field = path.split("/")[0];
+        if (value instanceof Link && this.values[field] === value) {
+          this.values[field] = resolved;
+        } else {
+          replaceLink(this.values[field], topic, resolved);
+        }
+        signal(this.signals.get(field) ?? [], this.values[field]);
+        signal(this.every, field, this.values[field]);
+      });
+    this.pendingLinks.push(p);
+  }
+
+  /** Wait for the links followed so far. */
+  async linksFollowed(): Promise<void> {
+    while (this.pendingLinks.length > 0) {
+      const pending = this.pendingLinks;
+      this.pendingLinks = [];
+      await Promise.all(pending);
+    }
+  }
+
+  notice(n: Notice): void {
+    switch (n.kind) {
+      case "incoming": {
+        const d = describe(this.def, n.path);
+        if (d === null) return;
+        if (n.raw !== undefined) {
+          this.emitBadData(n.path, "a value with its own encoding: field hooks aren't in this version");
+          return;
+        }
+        const value = this.decode(n.path, n, d);
+        const text = stringify({ value: n.value, ...(n.marks !== undefined ? { marks: n.marks } : {}) } as Json);
+        // Apply in place, owner or mirror. A peer that could hear the write already has it, so no
+        // process puts it out again; what an owner's callbacks change publishes through the normal
+        // path, as Python's `_synq_incoming` does.
+        const changed = this.session.with((core, now) => core.setFieldLocal(this.handle, n.path, text, now));
+        this.store(n.path, value, d);
+        if (!changed && n.origin !== "rehydrate") return;
+        const field = n.path.split("/")[0];
+        if (!this.owner) {
+          this.local = true;
+          try {
+            this.callbacks(this.def.parts.onMirror, field);
+          } finally {
+            this.local = false;
+          }
+          signal(this.signals.get(field) ?? [], this.values[field]);
+          signal(this.every, field, this.values[field]);
+        } else {
+          this.changed(n.path);
+        }
+        return;
+      }
+      case "badData":
+        this.emitBadData(n.path, n.reason);
+        return;
+      case "rehydrated":
+        // An incomplete fetch is no answer: the core fetches again once the owner appears.
+        if (n.complete) {
+          this.rehydrated?.(true);
+          this.rehydrated = null;
+        }
+        return;
+      case "alive":
+        this.alive = n.alive;
+        signal(this.aliveListeners, n.alive);
+        return;
+      case "listeners":
+        signal(this.listeners, n.path, n.listening);
+        return;
+      case "call":
+        void this.answer(n);
+        return;
+    }
+  }
+
+  private emitBadData(path: string, reason: string): void {
+    signal(this.badData, path, reason);
+  }
+
+  /** Answer a call with the method's code: one reply, or one per value of a stream. */
+  private async answer(n: Notice): Promise<void> {
+    const remote = this.def.parts.remotes[n.method];
+    const reply = (f: (core: Core, now: number) => void) => this.session.with(f);
+    try {
+      if (remote?.run === undefined) throw new TypeError(`${this.def.name}.${n.method} has no code here`);
+      const params = { isStruct: true, name: n.method, fieldMap: remote.params, isFrozen: true, tag: "" } as StructLike;
+      const given = unwrap(n.args, params, (topic) => new Link(topic)) as Record<string, unknown>;
+      const args = argsWithDefaults(remote, { ...given, ...n.keyArgs });
+      const query = { parameters: parameters(n.parameters), payload: null, attachment: null };
+      const result = remote.run(this.instance, args, query);
+      if (remote.stream) {
+        for await (const value of result as AsyncIterable<unknown>) {
+          const text = wrap(value, remote.returns);
+          reply((core, now) => core.reply(n.query, text, now));
+        }
+      } else {
+        const text = wrap(await result, remote.returns);
+        reply((core, now) => core.reply(n.query, text, now));
+      }
+      reply((core, now) => core.finish(n.query, now));
+    } catch (e) {
+      const error = e as Error;
+      // `name`, not the constructor's: a minified bundle renames classes but leaves Error.name.
+      const kind = typeof error?.name === "string" && error.name ? error.name : "Error";
+      reply((core, now) => core.replyError(n.query, kind, String(error?.message ?? e), now));
+    }
+  }
+
+  /** Call a remote method: on a mirror over the network, on the owner its own code. */
+  call(remote: RemoteDef, given: Record<string, unknown> = {}): any {
+    if (this.owner) {
+      if (remote.run === undefined) throw new TypeError(`${this.def.name}.${remote.name} has no code here`);
+      const result = remote.run(this.instance, argsWithDefaults(remote, given), null);
+      return remote.stream ? toAsyncIterable(result) : Promise.resolve(result);
+    }
+    const params = { isStruct: true, name: remote.name, fieldMap: remote.params, isFrozen: true, tag: "" } as StructLike;
+    const present = Object.fromEntries(Object.entries(given).filter(([, v]) => v !== undefined));
+    const args = wrap(present, { ...params, fieldMap: pick(remote.params, present) });
+    const options = JSON.stringify({ timeout: remote.timeout ?? this.session.callTimeout });
+    const handle = this.session.with((core, now) => core.call(this.handle, remote.name, args, options, now));
+    const replies = new Stream<unknown>();
+    this.session.request(handle, (n) => {
+      if (n.kind === "reply") {
+        if (n.error !== undefined) replies.fail(new RpcError(n.error.kind, n.error.message));
+        else replies.push(unwrap(n.ok, remote.returns, (topic) => new Link(topic)));
+      } else if (n.kind === "ended") {
+        if (n.end === "cutShort" && !remote.stream) {
+          replies.fail(new TimeoutError(`${this.topic}: ${remote.name} got no answer`));
+        }
+        replies.end();
+      }
+    });
+    if (remote.stream) return replies;
+    return (async () => {
+      for await (const value of replies) return value;
+      // A method that answers once leaves this line to reach only when the core cuts a reply short
+      // without saying why: the caller then needs the same words as for an object that never answered.
+      throw new TimeoutError(`${this.topic}: ${remote.name} got no answer`);
+    })();
+  }
+
+  private api(): object {
+    const state = this;
+    return {
+      get topic() {
+        return state.topic;
+      },
+      get alive() {
+        return state.owner || state.alive;
+      },
+      on(field: string | Listener, cb?: Listener): () => void {
+        const [set, l] = typeof field === "function" ? [state.every, field] : [state.listenersOf(field), cb!];
+        set.add(l);
+        return () => set.delete(l);
+      },
+      onAlive: (cb: Listener) => state.subscribeTo(state.aliveListeners, cb),
+      onBadData: (cb: Listener) => state.subscribeTo(state.badData, cb),
+      onListeners: (cb: Listener) => state.subscribeTo(state.listeners, cb),
+      hasListeners: (field?: string) => state.session.core.hasListeners(state.handle, field),
+      subscribe: async (path: string) => {
+        state.session.with((core, now) => core.subscribe(state.handle, path, now));
+        return () => state.session.with((core, now) => core.unsubscribe(state.handle, path, now));
+      },
+      close: async () => state.close(),
+    };
+  }
+
+  private listenersOf(field: string): Set<Listener> {
+    let set = this.signals.get(field);
+    if (set === undefined) {
+      set = new Set();
+      this.signals.set(field, set);
+    }
+    return set;
+  }
+
+  private subscribeTo(set: Set<Listener>, cb: Listener): () => void {
+    set.add(cb);
+    return () => set.delete(cb);
+  }
+
+  close(): void {
+    if (this.closed) return;
+    this.closed = true;
+    this.rehydrated?.(false);
+    this.session.with((core, now) => core.closeObject(this.handle, now));
+    this.session.unregister(this);
+  }
+}
+
+function pick(params: Record<string, Describes>, given: Record<string, unknown>): Record<string, Describes> {
+  return Object.fromEntries(Object.keys(given).map((k) => [k, params[k] ?? new Field("any")]));
+}
+
+function argsWithDefaults(remote: RemoteDef, given: Record<string, unknown>): Record<string, unknown> {
+  const args: Record<string, unknown> = {};
+  for (const [name, d] of Object.entries(remote.params)) {
+    args[name] = given[name] !== undefined ? given[name] : defaultOf(d);
+  }
+  return args;
+}
+
+function parameters(text: string): Map<string, string> {
+  const out = new Map<string, string>();
+  for (const part of text.split(";")) {
+    if (part === "") continue;
+    const at = part.indexOf("=");
+    out.set(at < 0 ? part : part.slice(0, at), at < 0 ? "" : part.slice(at + 1));
+  }
+  return out;
+}
+
+async function* toAsyncIterable(result: Iterable<unknown> | AsyncIterable<unknown>): AsyncIterable<unknown> {
+  yield* result as AsyncIterable<unknown>;
+}
+
+/** Replace a link inside a collection or struct, once it's followed. */
+function replaceLink(holder: unknown, topic: string, resolved: unknown): void {
+  if (holder === null || typeof holder !== "object") return;
+  const entries: [unknown, unknown][] = Array.isArray(holder)
+    ? holder.map((v, i) => [i, v])
+    : Object.entries(holder as object);
+  for (const [k, v] of entries) {
+    if (v instanceof Link && !(v instanceof ObjectNotFound) && v.topic === topic) {
+      (holder as Record<string, unknown>)[k as string] = resolved;
+    } else {
+      replaceLink(v, topic, resolved);
+    }
+  }
+}
+
+// --- instances --------------------------------------------------------------------------------
+
+const prototypes = new WeakMap<TypeDef, object>();
+const states = new WeakMap<object, ObjectState>();
+
+function stateOf(instance: object): ObjectState {
+  return states.get(instance)!;
+}
+
+/** The members of a type's objects: its fields, properties, methods and remote methods. */
+function prototypeOf(def: TypeDef): object {
+  let proto = prototypes.get(def);
+  if (proto !== undefined) return proto;
+  proto = {};
+  for (const name of Object.keys(def.parts.fieldMap)) {
+    Object.defineProperty(proto, name, {
+      get(this: object) {
+        return stateOf(this).get(name);
+      },
+      set(this: object, value: unknown) {
+        stateOf(this).set(name, value);
+      },
+      enumerable: true,
+    });
+  }
+  for (const [name, get] of Object.entries(def.parts.properties)) {
+    Object.defineProperty(proto, name, {
+      get(this: object) {
+        return get(this);
+      },
+    });
+  }
+  for (const [name, fn] of Object.entries(def.parts.methods)) {
+    Object.defineProperty(proto, name, {
+      value(this: object, args: unknown) {
+        return fn(this, args);
+      },
+    });
+  }
+  for (const [name, remote] of Object.entries(def.parts.remotes)) {
+    Object.defineProperty(proto, name, {
+      value(this: object, args?: Record<string, unknown>) {
+        return stateOf(this).call(remote, args);
+      },
+    });
+  }
+  // `await using obj = await Type.own(...)`: closed at the end of the block, since JavaScript
+  // can't tell SpiriSynq when nothing refers to the object any more.
+  Object.defineProperty(proto, Symbol.asyncDispose, {
+    async value(this: object) {
+      stateOf(this).close();
+    },
+  });
+  prototypes.set(def, proto);
+  return proto;
+}
+
+export async function ownObject(def: TypeDef, topic: string, values: Record<string, unknown>): Promise<any> {
+  const s = session();
+  if (def.given !== null && Object.keys(def.parts.remotes).length > 0) {
+    throw new TypeError(
+      `${def.name} was built from its schema, so it has no code to answer its remote methods: only the project that declared it can own one`,
+    );
+  }
+  for (const name of Object.keys(values)) {
+    if (!(name in def.parts.fieldMap)) throw new TypeError(`${def.name} has no field \`${name}\``);
+  }
+  const full = s.absolute(topic, true);
+  const options = objectOptions(def);
+  const handle = s.with((core, now) => core.createOwner(full, s.typeHandle(def), options, now));
+  const state = new ObjectState(s, def, handle, full, true, false);
+  states.set(state.instance, state);
+  state.constructing = true;
+  for (const [name, d] of Object.entries(def.parts.fieldMap)) {
+    // An on-demand field gets no put: its owner sends samples for it, which needs field hooks.
+    if (settingsOf(d).onDemand) continue;
+    const value = name in values ? values[name] : state.values[name];
+    if (value !== undefined) state.set(name, value);
+  }
+  state.constructing = false;
+  return state.instance;
+}
+
+export async function mirrorObject(def: TypeDef, topic: string, followLinks: boolean): Promise<any> {
+  const s = session();
+  const full = s.absolute(topic, false);
+  const options = objectOptions(def);
+  const handle = s.with((core, now) => core.createMirror(full, s.typeHandle(def), options, now));
+  const state = new ObjectState(s, def, handle, full, false, followLinks);
+  states.set(state.instance, state);
+  const complete = await new Promise<boolean>((resolve) => {
+    const timer = setTimeout(() => resolve(false), s.callTimeout);
+    // Once the answer is in, the timeout has nothing left to do.
+    state.rehydrated = (done: boolean) => {
+      clearTimeout(timer);
+      resolve(done);
+    };
+  });
+  if (!complete) {
+    state.close();
+    throw new TimeoutError(`${full}: no ${def.name} answered with its state`);
+  }
+  await state.linksFollowed();
+  return state.instance;
+}
+
+/** The core's options for a type's fields: their settings. */
+function objectOptions(def: TypeDef): string {
+  const fields: Record<string, object> = {};
+  const add = (prefix: string, map: Record<string, Describes>) => {
+    for (const [name, d] of Object.entries(map)) {
+      const s = settingsOf(d);
+      const key = `${prefix}${s.onDemand ? "@" : ""}${name}`;
+      if (s.skipSync) continue;
+      fields[key] = {
+        priority: s.priority,
+        reliable: s.reliable,
+        ignoreIncoming: s.ignoreIncoming,
+        lazy: s.lazy,
+      };
+      const st = structOf(d);
+      if (st !== null && !st.isFrozen) add(`${key}/`, st.fieldMap);
+    }
+  };
+  add("", def.parts.fieldMap);
+  return JSON.stringify({ fields });
+}

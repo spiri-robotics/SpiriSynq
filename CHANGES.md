@@ -2,7 +2,481 @@
 
 ## Unreleased
 
+### Features
+
+- **Callbacks off the network thread.** `Session(executor=...)` (by default, a thread pool of
+  the session's own) or `Session(loop=...)` (an asyncio loop) is where field changes, signals and
+  callbacks are delivered. Each object's changes arrive one at a time, in order; different
+  objects' run in parallel on an executor. On a loop, a field changes only between awaits, as in
+  TypeScript, and `async def` remote methods run there too; plain `def` ones run on the
+  executor. SpiriSynq's own threads never run user code, so a slow callback holds up only its
+  own object. This replaces the single network thread, which every callback held up: 20 objects
+  whose handlers take 2 ms each now get about 7,500 changes a second, up from about 450, with
+  trivial handlers as fast as before. A session warns, once, when a field of a loop session is
+  set off its loop. A remote call still runs after the changes that reached the owner before
+  it, and calls still run concurrently. `Session.wait` now takes the object it waits on.
+- **`class_from_schema`**, in `SpiriSynq.schema`: a syncable class built from a type's schema,
+  for a project that didn't declare the type. It has the schema's fields, with their types,
+  defaults and settings, its remote methods to call, and its WASM code, and serves the schema
+  unchanged; `links=` gives the classes of linked types. It can't own an object whose remote
+  methods it has no code for.
+- **`synq schema export`** writes the schema of every syncable type a project's modules or
+  packages declare, one `<Type>.schema.json` each, with all its WASM code: types they only
+  import, and classes built from schemas, are left out. `--check` writes nothing and fails,
+  listing each file that differs or is missing, to keep exported schemas current in CI. A file
+  already current is left alone. `SpiriSynq.schema` gains `declared_types`, `schema_text` and
+  `read_schema_text`.
+- **`synq schema generate --lang python|ts`** writes a module per schema file, which embeds the
+  schema and builds the type from it, with a `.pyi` stub beside each Python module that gives
+  type checkers its fields and methods. A link is typed by the generated type it links to; links
+  to types without a schema among those given are warned about. `--check` works as for
+  `schema export`. The generator is the Rust core's (`spirisynq_schema::generate`), so every
+  language's command line writes the same modules.
+- **`classes_from_schemas`**, in `SpiriSynq.schema`: classes built together from types that
+  link to each other, so none has to be built before the others. In TypeScript,
+  `synq.fromSchema` takes `links`, each through a function, so modules can import each other.
+- **Field settings travel in the schema**: `x-priority`, `x-reliable`, `x-ignore-incoming` and
+  `x-lazy` on a property, when they aren't the defaults, so a type built from the schema handles
+  each field as its declaration says. They were left out before.
+- **`synq zenoh serve`**, a zenoh peer for browsers to connect to, over a WebSocket by default
+  (`ws/0.0.0.0:10000`; `--listen` for others, `--config` for zenoh's configuration). It finds
+  the rest of the network as any SpiriSynq process does, and routes for its browsers.
+  `_core.Node` takes `listen=` to replace where a configuration listens.
+- **A slow handler skips to the latest value.** A field's change waiting for its object's
+  handlers is dropped when a newer one for that field arrives, so handlers that can't keep up
+  see the latest value, in order, instead of falling further behind. Remote calls, liveliness,
+  bad data and fields with their own `after_receive` are never dropped, and a call still sees
+  every change that came before it.
+- **`async def` signal handlers.** A handler connected to a field's signal, or to
+  `synq_signal_alive` and the rest, can be `async def`. Delivered on a loop, it starts as a task
+  there and runs beside later changes; on an executor, it runs to the end before the next
+  change. SpiriSynq gives psygnal its own way to run them, unless the program gave it one. An
+  `async def` `@on_change` method now raises `TypeError`, where it used to never run, without a word.
+- **`as_async()` for everything that waits on the network.** `Cls.from_topic.as_async(...)` and
+  `obj.synq_rehydrate.as_async()` await, as remote methods' `as_async()` already did, so loop
+  code needn't block its loop. A blocking call's `before_call` and `after_call` hooks now run on
+  the calling thread, in an event loop of their own, not on a SpiriSynq thread; only a blocking
+  call made on a running loop still sends them to one.
+
+- **Every peer applies every write.** Any process can set a field, and every process following that
+  field's key takes the write in the order it arrives: the authoritative object is no longer a
+  referee for writes. What its callbacks change is published as usual, so an owner that clamps or
+  rejects a value publishes its own; a value it was given isn't put out again, because every process
+  that could hear it already has it. A field marked `x-ignore-incoming` stays the owner's alone, on
+  owners and mirrors alike. Peers keep exchanging fields when the owner's process is out of range;
+  remote method calls still fail there. 1.0.0rc1 sent every write through the owner instead: see
+  "Every peer applies every write" in the design document.
+
+- **The npm package has a command line.** `npx spirisynq schema export MODULE...` writes the schema
+  of every type a module exports, and `npx spirisynq schema generate SCHEMA... --lang ts|python`
+  writes the modules those schemas describe. Both take `--out DIR` and `--check`, and both write
+  byte-for-byte what `synq schema export` and `synq schema generate` write: `ts/test/cli.test.ts`
+  runs the shipped command against Python's on the same schemas and modules, and compares them.
+### Fixes
+
+- **A generated TypeScript module imports its neighbours by a path Node can read.**
+  `synq schema generate --lang ts` writes `from "./Other.js"`. Without the extension, Node's ESM
+  and `--moduleResolution nodenext` resolve nothing.
+- **A TypeScript owner puts a write it received once.** An owner sent every value that reached it back
+  out again, so one change sounded twice on its key. It applies what arrives in place; what its own
+  callbacks change is published, as before.
+- **An owner with an on-demand field builds.** The core gives such a field no publisher, so
+  `own()` failed with `no field`; the owner leaves it unset, and writing one says that its value
+  travels as samples, which needs field hooks this version hasn't got. Subscribing from an owner
+  answers `only a mirror can do this`, as the core says.
+- **A TypeScript type with an `int64` default declares itself.** Its schema went out through
+  `JSON.stringify`, which refuses a big integer, so the core never saw the type and every object
+  failed. The schema now goes out as SpiriSynq's own JSON text.
+- **An owner's callbacks wait for its first values.** Building an owner published the values it
+  starts with and ran its `onOwner` handlers over them; a Python owner runs none until a write
+  comes. Signals wait too.
+- **A schema property that isn't an object reads as a field of anything.** `synq.fromSchema` failed on a
+  property written as `true` or `false`, the boolean schemas JSON Schema 2020-12 allows: `TypeError:
+  Cannot use 'in' operator to search for 'default' in true`. Python's `hint` reads those as `Any`; the
+  TypeScript reader now reads them as a field with no kind instead of failing.
+- **A session opens with psygnal 0.17.** `AsyncHandlers` gained the `close()` method psygnal 0.17
+  added to what an async signal handler must provide. Without it, a fresh install of SpiriSynq (which
+  resolves psygnal 0.17, where the lock file has 0.15.1) failed at the first `Session(...)`: psygnal
+  says "Can't instantiate abstract class AsyncHandlers." SpiriSynq works with 0.15.1 as before.
+
+- **A remote method's key starts with `@`**: `<topic>/@<method>`, or `<topic>/@` and its key
+  template filled in. Zenoh's wildcards never match a chunk that starts with `@`, so a query
+  reaches a method only when it names it: `**/@arm` calls every `arm`, but `**` or `robot/**`
+  calls nothing, and zenoh never delivers those queries to a method at all. The built-in queries
+  keep their keys. This changes the wire protocol: a caller that builds keys itself, such as
+  `synq topic call` (`./robot/@arm`) or raw zenoh, writes the `@`. An `x-key` that starts with
+  `@` is refused, and so is a method whose key is an on-demand field's. `guard=False`
+  (`x-unguarded: true`) drops the `@` from a method that's safe to run from any query, such as a
+  health check: every wildcard that matches its key reaches it, `**` included.
+- **`session.as_default().__enter__()` didn't stick**: nothing held the context manager, so Python
+  collected it and its `finally` clause put the old default back. A program that sets its session
+  once at start-up, without a `with` block, then made objects use an implicitly opened session on
+  the host's name instead of the `base_topic=` it asked for. `as_default()` now returns a plain
+  object: entered without a block it leaves the session the default, and `with` still restores
+  what was there before.
+
+- **`pypi-publish.yml` parses again.** The smoke step's `run:` value began with a quote, which YAML
+  refuses, so every run of that workflow stopped before a job started and reported a workflow-file
+  issue. It is a block scalar now, and all seven workflow files parse.
+### Improvements
+
+- **A TypeScript type names its own id.** `typeId` is part of what a type is, so a page can
+  compare what discovery answers with the type it searched for.
+- The README describes this release: pip and npm install, one owner and mirror sample per language, both checked against the code.
+
+- **The browser build is smaller.** `ts/build-core.sh` builds the core in a `[profile.wasm]`
+  (`inherits = "release"`, `opt-level = "z"`) and then runs `wasm-opt -Oz`: 553,250 bytes, where the
+  release profile alone gave 1,090,808. Native release builds keep the default profile.
+
+- **The TypeScript API is checked to type as specified**: `ts/prototype` declares its types and
+  compiles the guide's examples with `tsc --strict` (`make ts-prototype`). Three examples
+  changed with what it found: a WASM remote method's code is `.remote`'s third argument; a link
+  field may hold a `Link`, so code checks before reading the target; and bytes for DOM APIs are
+  `BlobPart`s.
+- **Design and protocol docs, back from 0.x.** "Design and background" explains why SpiriSynq works
+  the way it does: Zenoh with no broker, one authoritative object that confirmed every write
+  (1.0 applies writes at every process instead: see Unreleased), a key per field, links,
+  liveliness, schemas, YAML, WASM, security through Zenoh's access control, and what SpiriSynq
+  leaves to you. "Wire protocol" is 1.0's specification for implementers and debugging: keys,
+  payloads, the built-in queries, remote calls and key templates, with captured examples.
+- **One guide for every language.** The Python pages are now the guide: language-neutral prose,
+  with each example in a tab per language (sphinx-design). Choosing a language switches every
+  example, on every page. Writing WASM in Python (mamba, MicroPython, `@wasm.asm`) and moving
+  from 0.x stay Python-only pages.
+- **TypeScript, specified.** Every guide page has a TypeScript tab: the API of the browser binding,
+  ahead of its code. Types are declared with a schema builder (`synq.type(...).fields(...)`,
+  `.remote(...)`, `.onMirror(...)`…), which TypeScript infers static types from, and WASM code is
+  a plain function shipped as its source (`wasm.js`). "Languages" compares the two full
+  languages.
+- **One declaration per type, shared as schemas.** A type is declared once, in one language;
+  every other project uses its JSON Schema. The new guide page "Sharing types between projects"
+  specifies the build-time flow: `synq schema export` (and `spirisynq schema export` for
+  TypeScript) writes each declared type's schema, with all its WASM code, and `--check` keeps the
+  files current in CI; `schema generate --lang python|ts` writes a module per schema that builds
+  the type from it, typed for each language's checker. `class_from_schema` and `synq.fromSchema`
+  build a type from a schema.
+
+- **A page downloads only what a page runs.** `ts/build-core.sh` builds two bundles of the core:
+  `ts/pkg` (544 KB) for the browser, without the generator, and `ts/pkg-gen` (612 KB) with it, which
+  is what the command line runs. The generator is the Cargo feature `gen`, on by default and off for
+  the browser build.
+### Tests
+
+- **The pty tests wait for the shell, not the clock.** `type_into` read for a fixed 1.5 seconds
+  after each Tab; on a loaded runner the completion server was still answering, so the keys raced a
+  redisplay and two bash cases failed only in CI. It reads until the shell goes quiet instead, with
+  a cap of eight seconds per key.
+
+- **The fixtures say when they went stale.** `npm test` runs `fixtures:check` first: it exports the
+  peer modules' schemas and fails if a committed fixture or a generated module differs from them.
+
+- **Modules built from schemas run against Python.** `ts/test/generated.test.ts` mirrors and owns
+  the inventory types of `ts/test/peers/inventory.py` over a real WebSocket: fields both ways, a
+  link followed with the module it imports, a method whose key comes from a parameter, and a
+  stream. A type whose methods have no code can't be owned, in either language.
+- **Discovery is tested against Python's objects.** `ts/test/discovery.test.ts` finds topics by
+  type, by a type one extends, and by prefix; an object that stopped answering drops out, and a
+  mirror adds no entry of its own.
+- **A copy says what it can't read.** session.test.ts puts a sample in another encoding and one that won't parse: the copy names
+  the field, gives its reason and keeps the value it had.
+- **Two links in one list follow their own owners.** Each link in a list follows its own owner, so two entries of one type don't share a mirror.
+- **The engine has two ways to be found.** `ts/test/core.test.ts` loads the core from bytes; `ts/test/coreweb.test.ts` fetches it as a
+  page does.
+- **A page and a Python object sync over a real WebSocket.** `ts/test/session.test.ts` keeps a page and a Python object in step through `synq zenoh serve`.
+- **Values and the wire form are tested without a network.** `ts/test/values.test.ts` checks every kind against the wire form with no network: defaults,
+  bytes, big integers, sets, maps, links and structs.
+- **A schema reads and writes the same way in both languages.** `ts/test/types.test.ts` compares a TypeScript type's schema with `synq schema export` output for
+  the same Python class.
+- **A page behind a serving peer is tested in Rust.** `spirisynq-web/tests/ws_serve.rs` drives a page over a real WebSocket against `synq zenoh serve`.
+- **The Python peer of the TypeScript tests reports what happened.** `ts/test/peers/peer.py` names the field it changed, so a failing test says what the peer saw.
+- **`tests/core/test_generate.py`** calls `_core.generate_schemas`, so the extension's own
+  coverage gate measures it.
+- **Writes between peers, and an owner's own `x-ignore-incoming` fields**, at the core and over
+  zenoh: peers applying each other's puts, one put per write, and an owner's clamp winning.
+- **A test run that starts with SIGINT ignored installs a handler**, so the Ctrl-C tests pass
+  however the suite was started.
+- **The plain-put fields test puts until both copies take one**, because zenoh drops a put sent
+  before its subscribers are known.
+
+- **The Rust generator answers through one wrapper.** `rust/spirisynq-web/tests/generate.rs` checks
+  that the JSON-in, JSON-out wrapper `codegen::generate` gives the same files, in the same order, with
+  the same messages as `spirisynq_schema::generate` - including a `wasm` loader's base64 source.
+
+- **The command line reads a module the way the docs say.** `npx spirisynq schema export src/types.ts`
+  is what `docs/guide/sharing_types.md` shows: a `.ts` path, which Node 24 runs directly. The test
+  gives it one, and both wasm bundles' sizes are recorded in the TypeScript job.
+
+- **The shared-memory tests wait for zenoh's provider.** `Node::alloc_shm` gives up on a provider
+  that is still starting after one second. A loaded CI runner reaches that, and both `shm.rs` tests
+  panicked there in every run of `rust.yml`. They ask again for half a minute, and the docstring now
+  names that third reason for `None`.
+
+- **A completion failure says how the runner's shell cut the line.** The two bash cases that pass on
+  this machine and fail on a GitHub runner now print the shell's version, its compspec, its readline
+  settings and what `COMP_WORDBREAKS` was while completing - the last is what decides whether a
+  topic stays one word - beside the screen, so the difference is in the log to read.
+
+- **A completion failure replays with `set -x`, and a bell is no longer text.** The replay prints
+  what our completion function was given (`COMP_LINE`, its word) and what it put in `COMPREPLY`,
+  which is the one fact still missing from the runner's log. A bell in the redisplay used to sit
+  inside the completed line, so a comparison against it failed although the shell held the right
+  text.
+
+- **A box with no shared memory says where it stands.** `shm.rs` panicked on GitHub runners, where
+  zenoh's provider never finished opening, as if the feature were broken. It now reads
+  `Node::shm_state` (new), which answers in zenoh's own words (`Ready(..)`, `Disabled`, `Error`,
+  `Initializing(..)`): a box with none to give prints why and stops, and only a provider saying
+  `Ready(..)` that hands over nothing is a fault. Sending a payload already in zenoh's container is
+  tested on its own, without shared memory, so what it covers is covered on every box.
 ### Internal
+- **The prose job reads files, not the pull request's diff.** It ran Vale through an action
+  whose annotations come from reviewdog, which fetches the diff to decide what to report; the
+  API refuses a large one (`406 Sorry, the diff exceeded`), so a branch with a big diff showed
+  red as a reporting failure whatever its prose said. The job now installs the Vale release
+  nixpkgs ships and runs `make lint-docs`, the check a laptop runs.
+
+- **The wheel smoke test runs where CI puts it.** It takes the `synq` script beside the interpreter
+  it is running on (an unactivated venv keeps its scripts off PATH), and the smoke steps name the
+  wheel files maturin writes (`manylinux2014_x86_64.manylinux_2_17_x86_64`) and run with bash on
+  every platform. All four smoke jobs failed on these three things, not on a broken wheel.
+
+- **The package's own compiler.** `ts/package.json` dev-dependency `typescript` (7.0.2), the version
+  the Nix shell carries. CI ran `tsc` from nowhere and the package job stopped before its tests; a
+  machine with no global TypeScript now gets the same compiler as one that has it.
+
+- **Words the style checker didn't know.** `glibc`, `musl` and `uhlc` join the Spiri vocabulary;
+  the architecture notes say "a method that has a placeholder" and "liveliness", and write one em
+  dash without spaces, which is how this project sets them.
+- **npm publishing.** `.github/workflows/npm-publish.yml` publishes `ts/` to npm as `spirisynq` from a
+  `v*.*.*` tag, with provenance and npm's trusted publishing instead of a token.
+  `scripts/check_ts_version.py` keeps the tag, `pyproject.toml` and `ts/package.json` in step (`1.0.0rc1`
+  there is `1.0.0-rc.1` here) and picks the dist-tag: pre-releases go to `next`.
+  `scripts/check_npm_tarball.py` checks what the tarball carries: entry points, types and the wasm core.
+- **Built wheels are installed and used, not just built.** `smoke`, `smoke-musl` and `smoke-sdist`
+  jobs put each wheel, and the sdist, into a clean Python 3.13 and use it: import the engine, run
+  `synq --help`, and sync an owner to a mirror over loopback TCP (`scripts/smoke_wheel.py`).
+  `publish` waits for them. The sdist build now pins the Rust the wheels are built with.
+
+- **`make check` and CI build and test the TypeScript package.** `make ts-build` puts the wasm core
+  in `ts/pkg` and installs `ts/node_modules`; `make ts-test` runs the package's tests against Python
+  peers; `.github/workflows/typescript.yml` does both, and records the wasm size. `binaryen` joined
+  the flake's rust shell for `wasm-opt`, and `ts/package.json` gained `types`, `engines` and
+  `repository`.
+- **The release is 1.0, and what came before is 0.x.** The docs, the changelog and some code
+  comments said "version 2" for this remake and "version 1" for the Python-only releases, v0.1.0
+  to v0.6.0. They say 1.0 and 0.x now, and the old docs directory is `docs-0.x/`. The tag of the
+  1.0.0rc1 release keeps its own name; only the prose changes.
+
+## 1.0.0rc1## 1.0.0rc1## 1.0.0rc1## 1.0.0rc1## 1.0.0rc1## 1.0.0rc1
+
+### Features
+
+- **`synq` and tab completion, on the core.** Every command is back: `topic list`, `watch`,
+  `bandwidth`, `put`, `rpc`, `call`, `schema` and `rehydrate`, `zenoh info` and `scout`, and
+  `meta type_schema`, documented again on a page of their own. `--type` takes a class name or a
+  type `$id`; `topic rehydrate` prints the state as one document of fields by path; `topic call`
+  sends its arguments as the 1.0 call payload and exits 1 on an error, 2 on no answer.
+  `_core.Node` gains what they need beyond the engine (`put`, `watch`, `get`, `routers`), and
+  `_core.scout`. The CLI opens its session on first use, so printing a completion script opens
+  none.
+
+- **On-demand fields, for streams such as camera frames.** `<field>_on_demand = True` puts a
+  field on the key `@<field>`, which zenoh's wildcards never match. Mirrors receive it only
+  after `synq_subscribe(path)` (counted, and fetching the last value), the state fetch leaves it
+  out, and the owner publishes it only while someone listens and ignores writes to it. The `@`
+  is in the schema, so every binding treats it alike.
+
+- **The Python API, rebuilt on the core.** `SyncableObject`, `SubSyncableDataclass`,
+  `@remote_method` and `Session` keep their 0.x shape, and now run on `SpiriSynq._core`:
+  - Fields are converted to the core's values guided by their annotations (`SpiriSynq.values`):
+    dataclasses travel as tagged mappings, syncable objects and `Link`s as `!Link`, and a class
+    can say how it travels with `synq_to_value` / `synq_from_value`.
+  - Schemas are the 1.0 format (`$id`, `x-bases`, `x-remote-methods`, `x-link`, `x-sync`,
+    `x-wasm`). A class outside a PyPI package needs `synq_type_id = "<uuid>:<version>"`.
+  - Field settings (`<field>_qos`, `_reliability`, `_ignore_incoming`, `_lazy`) take presets
+    from `SpiriSynq.qos`; `<field>_before_send` / `<field>_after_receive` give a field its own
+    encoding.
+  - `@on_change.owner` and `@on_change.mirror`; signals on `events`; `synq_signal_bad_data`,
+    `synq_signal_alive`, `synq_signal_listeners`; `synq_alive` and `synq_has_listeners`.
+  - Remote methods: generators, `async def`, `as_async()`, key templates, a `Query`
+    parameter, `before_call` / `after_call` hooks, `@remote_method_raw`.
+  - Links: a mirror follows them to mirrors of their targets, or holds an `ObjectNotFound` it
+    can `rebind()`; `follow_links=False` keeps `Link`s.
+  - `@wasm.python` (MicroPython), `@wasm.lua`, `@wasm.javascript`, `@wasm.wat` and
+    `@wasm.module`, for properties, methods, mirror callbacks, field hooks and caller hooks.
+    Not yet: `@wasm.mamba`, `@wasm.asm`, WASM code on the owner, and `.pipe()` call chaining.
+
+- **`spirisynq-yaml`, the first Rust crate of the 1.0 core**: the strict YAML 1.2 subset the wire
+  uses, with one parser and one canonical writer for every language. Scalars are typed by YAML
+  1.2's JSON schema plus `.inf`/`-.inf`/`.nan`, so `on`, `yes` and `0755` are strings. Anchors,
+  aliases, `---`, multiple documents, collection keys, duplicate keys, empty values and every
+  tag except local ones and `!!binary` are rejected.
+
+- **`spirisynq-schema`**: reads a type's JSON Schema and works out its key plan, the exact keys
+  each field and remote method uses. That includes the per-field keys of nested dataclasses,
+  key templates that use `percent-encoding` with one encoding per value, and the link
+  targets each field may hold. It also reads type ids (`urn:pypi:`, `urn:uuid:` or any URI;
+  identity ignores the version) and `x-wasm` entries, checking inline code against its hash. It
+  rejects schemas whose members answer overlapping keys, or that claim the `sr_` keys
+  SpiriSynq reserves. It also checks topics, and gives each type id a versionless key chunk for
+  discovery.
+
+- **`spirisynq-core`, the engine**: authoritative objects and mirrors, field publishing with
+  change detection, writes from mirrors confirmed by the owner, echo suppression, nested
+  dataclasses synced field by field, custom (raw) encodings, lazy fields and listener reports,
+  liveliness, full-state fetches, remote calls with key templates, raw methods and raw replies,
+  discovery and schema fetches. A mirror opened before its owner, or while the owner is still
+  starting, fetches the owner's state again once the owner's token appears. Wildcards in a query
+  stand for the topic part only: `**/set_limit` calls every object's `set_limit`, each owner
+  answering on its own key, while `**` alone reaches nothing. It does no I/O, so it runs the same over zenoh, in the browser
+  and in tests; payloads pass through it uncopied, ready for zenoh's shared-memory transport.
+  The 1.0 wire protocol is in `rust/ARCHITECTURE.md`.
+
+- **`spirisynq-zenoh`, the engine over zenoh**: a `Node` owns a zenoh session and an engine,
+  with one driver thread between them. Puts carry `SourceInfo` for echo suppression and owner
+  checks; zenoh's timeout replies end a call as cut short rather than failed. Shared memory is
+  compiled in: large messages go through it with one copy, and `Node::alloc_shm` gives a buffer
+  to write into for zero-copy, working around a zenoh 1.10 bug that freed such buffers in
+  flight.
+
+- **`SpiriSynq._core`, the engine in Python** (`spirisynq-python`): a PyO3 extension module
+  with a `Node` per zenoh session, the engine's methods, and its notices as Python classes.
+  Field values convert straight to Python values, with no YAML on the Python side. The
+  package is now built with maturin instead of hatchling. Building it from source needs a
+  Rust toolchain. The Python API isn't rebuilt on it yet. 1.0 replaces 0.x in place.
+
+- **WASM properties and methods** (`spirisynq-extism`): a type's `x-wasm` code runs on Extism,
+  sandboxed and limited to 1 s and 64 MiB per call, with WebAssembly text (`wat`) or compiled
+  modules (`wasm`). Code gets the object's fields and its arguments as JSON, and reads and sets
+  single fields through host functions. What a method sets is published as `set_field` would,
+  and only once it succeeds; a property can't set fields. In Python, `_core.Node.run_wasm`.
+  Building the Rust core now needs Rust 1.96 or newer.
+
+- **Python, Lua and JavaScript code in WASM**: the `python`, `lua` and `javascript` loaders run
+  source in bundled interpreters, MicroPython 1.29, Lua 5.4.9 and QuickJS-ng 0.18, compiled to
+  WebAssembly (572 KiB gzipped together). The entry function is called with `self` first; `self`
+  reads and sets fields. Every call starts from a fresh instance, in about half a millisecond.
+  The interpreters are built from pinned sources with Nix (`make interpreters`), reproducibly,
+  and committed; CI checks a rebuild matches.
+
+- **Field hooks in WASM**: `on_change_mirror`, `after_receive` and `before_send` run from a
+  type's `x-wasm` in every loader. An `on_change_mirror` changes only that mirror's copy, and
+  may watch several fields, given the one that changed. An `after_receive` gets the sample
+  (`payload`, `encoding`, `attachment`, `decode()`) and returns the field's value; a
+  `before_send` gets the value and sends it exactly once, raw with `send` or the usual way with
+  `send_value`. A field with either has its own encoding in every process. A field or remote
+  method can have only one hook of each other kind.
+
+- **Caller hooks in WASM**: `before_call` and `after_call` run from a type's `x-wasm` in every
+  loader. A `before_call` gets the caller's arguments and sends the call exactly once, with
+  `send_args` or raw with `send`; raising sends nothing. An `after_call` is a generator over the
+  call's replies, which reach it as they arrive, and yields what the caller gets; an error reply
+  is raised in the code as `RpcException`, and reaches the caller as it is if the code doesn't
+  catch it. A method with an `after_call` always has its replies raw. The time limit on code no
+  longer counts time spent waiting for a reply.
+
+- **`SpiriSynq._core` runs the WASM hooks by itself**: field and caller hooks run as values and
+  calls pass through the `Node`, and an `after_call`'s results arrive as the call's `Reply`
+  notices. `Node(config, wasm_timeout=…, wasm_memory_mib=…)` sets the time and memory limits on
+  code.
+
+- **Bytes are bytes in code**: a `bytes` value reaches Python code as `bytes`, JavaScript as a
+  `Uint8Array` and Lua as a string, in a field, an argument, a decoded sample or reply, typed or
+  not, and the language's bytes go back out as bytes. A string from Lua is its own bytes where
+  the schema says bytes; one that isn't UTF-8 is bytes anywhere. Text where an `anyOf` allows
+  bytes or text stays text.
+
+- **Integer keys stay integers**: a `dict[int, …]` field's schema says `x-key-type: integer`, with
+  `propertyNames: {pattern: "^-?[0-9]+$"}` for validators that don't know that keyword. WASM code
+  gets integer keys as integers in Python and Lua (JavaScript's keys are strings), and what it
+  hands back has integer keys where it used them or the schema says so, so `weakest_cells` in
+  the WASM docs returns `{3: 3.52, 1: 3.69}` as promised. Code compiled to WebAssembly learns
+  where bytes and integer keys are in its JSON from the new `marks` host function and the
+  input's `"marks"`, and marks its own with `mark`.
+
+- **WASM code is fetched by its hash**: an owner leaves code over 16 KiB out of the schema it
+  serves, and serves it at `<topic>/sr_code/<hex digest>`. A mirror fetches the code its schema
+  leaves out, checks the hash, and keeps it for every object of the session; until it arrives,
+  running that code fails with `CodeNotFetched`.
+
+- **QoS for one value**: a field's `before_send` can send a value with other settings than
+  the field's: `sample.send(..., qos=qos.data_high, reliability=qos.reliable)`, and the same on
+  `sample.send_value`. For video, a keyframe can go reliably among frames that may drop.
+  `_core.Node.send_raw` takes `priority=` and `reliable=`.
+
+### Fixes
+
+- The aarch64 manylinux2014 wheel builds: `ring`'s assembly needs `__ARM_ARCH`, which that
+  image's cross compiler doesn't define.
+
+- **`Session.fetch_schema` asks again until its timeout**, as `from_topic` waits for an owner:
+  an owner that just appeared may not be reachable yet. `from_topic_untyped` and the CLI's
+  `topic schema` and `rpc` wait with it.
+- **A handler on a mirror's signal can set another object's fields.** Applying a change to a
+  mirror (and running a mirror callback) set how changes apply for the whole thread, so an owner
+  written from such a handler did not publish. It's now per object.
+- **An untagged value in a union goes to an untagged member first**: a plain topic string in a
+  `RootFrame | Link | str` field stays a `str`, rather than becoming a `RootFrame`. A tagged
+  primitive still takes an untagged value when nothing else in the union does.
+
+### Improvements
+
+- **A page on moving from 0.x** (`docs/python/migration.md`): type identity, values without a
+  registry, codecs as field hooks, field settings, signals, links, remote-method hooks, sessions
+  and the command line, each with its 0.x form beside its 1.0 one.
+
+- **The docs say what isn't in 1.0.0rc1**: `@wasm.mamba`, `@wasm.asm`, WASM code on the owner
+  and `.pipe()`, with what to use meanwhile (`@wasm.wat` for WebAssembly text). Raw methods'
+  replies and `list_topics` are described as they work. Document revision 0.3.
+
+- **`Position`, on the core**: an owner follows its parent through a mirror of it, as a
+  `Position` (so a parent of a subclass type works), and loses its pose while the parent's owner
+  is gone. `Pose.from_plain` is gone with 0.x's untyped state fetch. The unused example
+  `robot.py` and `examples/timeserver.py` are removed. Every test runs again, the stress test
+  included.
+
+- **The docs are organized by language tier**: Python, the tier-1 language, has its own
+  section (`docs/python/`); a page on the other languages says what tier 2 (Rust, TypeScript
+  and C/C++) can do and where each binding stands; type identity and schemas are reference.
+
+### Tests
+
+- **The Rust core must keep 100% line and function coverage.** `make rust-test` and the new
+  `Rust` workflow fail below it. `spirisynq-yaml` has 58 tests, including property tests that
+  everything written reads back equal and that the parser never panics on arbitrary input.
+  `spirisynq-schema` has 47, including property tests that every key built from a template
+  decodes back to the same arguments. `spirisynq-core` has 91, run over an in-memory network
+  that connects several sessions as zenoh would. `spirisynq-zenoh` has 21, over real zenoh
+  sessions on loopback TCP, shared memory and zenoh failures included. `spirisynq-extism` has 34:
+  a WebAssembly plug-in that uses every host function, past its time and memory limits
+  included, and each interpreter's values, bytes, integer keys, errors, sandbox, field hooks and caller hooks, the docs'
+  MicroPython examples among them. `SpiriSynq._core` has 52 Python tests in `tests/core`, which also measure the
+  extension module's Rust coverage.
+
+### Internal
+
+- **The 0.x dependencies are gone**: `eclipse-zenoh`, `deepdiff` and `pyyaml` (now only a dev
+  dependency, for the tests).
+
+- **`ruff format` leaves the docs alone.** ruff 0.17 formats code in Markdown, which rewrote
+  the docs' fragments (a method shown indented, as in its class) as module code.
+
+- **Wheels for every platform SpiriSynq can build**: releases now publish abi3 wheels (Python 3.13 and
+  up) for manylinux2014 and musllinux on x86_64 and aarch64, macOS on Intel and Apple Silicon,
+  and Windows x64, plus an sdist that builds with Rust 1.96 or newer. A pre-release tag such as
+  `1.0.0rc1` publishes too, and pip and uv only install it when asked. Pull requests touching
+  the Rust code or the packaging build every wheel without publishing.
+
+- **The flake builds the Rust side too**: `packages.<system>.interpreters` builds the bundled
+  interpreters, and `nix develop .#rust` gives the toolchain `make rust-test` needs (Rust 1.99,
+  cargo-llvm-cov, LLVM 23). Its nixpkgs pin moves to nixos-unstable of 2026-11-11.
+
+- **The docs specify SpiriSynq 1.0**, a Rust core with Python as a binding over it, written ahead of
+  the code as the specification it has to meet. They cover objects and field settings, links,
+  liveliness, methods and remote methods (key templates, hooks, raw methods, call chaining),
+  callbacks, WASM (MicroPython, mamba, Lua, JavaScript, inline WebAssembly) and type identity.
+  The 0.x docs move to `docs-0.x/` for reference and are no longer built. `rust/ARCHITECTURE.md`
+  records the design decisions behind them.
 
 - **Follows the Spiri project template** (SpiriProjectTemplates v0.5.0): the docs are a
   controlled document published to GitHub Pages with a PDF per release, CI lints, tests and
@@ -71,7 +545,7 @@
 
 ### Improvements
 
-- **Protocol spec: permissions.** `docs/protocol.md` now says that write access is enforced
+- **Protocol specification: permissions.** `docs/protocol.md` now says that write access is enforced
   by Zenoh's router-level access control, not by SpiriSynq, and that two authoritative
   nodes on one topic is undefined behaviour.
 
@@ -81,7 +555,7 @@
 
 - **`;` in an RPC argument.** A `;` inside an argument value split the Zenoh selector
   parameter, and the call got no reply until it timed out. Argument values are now
-  percent-encoded for `%` and `;` (client, `synq topic call`) and percent-decoded by the
+  `percent-encoded` for `%` and `;` (client, `synq topic call`) and `percent-decoded` by the
   server; `decode_parameters(query)` does the same for custom `.server()` hooks. This is a
   wire change: a value containing a literal `%XX` sequence from an older client is now
   decoded. A request whose parameters fail to parse now gets `reply_err`, not silence.
@@ -106,7 +580,7 @@
     `additionalProperties: false`, `returns` is always present (`{type: 'null'}` for
     `-> None`), and generator methods carry `x-generator: true` plus `yields`. The built-in
     `sr_*` callables describe themselves accurately (`sr_rehydrate` returns `{$ref: '#'}`).
-  - Docstrings are cleaned with `inspect.cleandoc`, and `@dataclass` auto-docstrings are
+  - Docstrings are cleaned with `inspect.cleandoc`, and the docstrings `@dataclass` generates are
     dropped.
 - **`synq meta type_schema` prints `{topic, schema}` records**, one per answering object,
   separated by `---`, instead of bare schemas.
@@ -127,12 +601,12 @@
   `RELIABLE`. The tombstone is sent through it and continues the field puts' sequence.
   (Field puts go through `session.put()` under the publisher's ID, so the reliability
   setting only affects the tombstone.)
-- Schema generation no longer crashes on annotations it can't resolve (e.g. forward
-  references to function-local classes). They're described as "any value".
+- Schema generation no longer crashes on annotations it can't resolve (for example forward
+  references to function-local classes). They're described as "any value."
 
 ### Improvements
 
-- **Protocol spec rewritten and checked against the wire.** `docs/protocol.md` now documents
+- **Protocol specification rewritten and checked against the wire.** `docs/protocol.md` now documents
   the three built-in callables and their mount points, the full schema format, wire
   annotations and `x-rpc-endpoints`, plus tombstones, codec-encoded fields, per-publisher
   `SourceInfo`, implementer roles and a checklist. Corrections: RPC parameters are
@@ -141,7 +615,7 @@
 
 ### Tests
 
-- `tests/test_protocol.py` checks the spec's wire-level claims with raw zenoh calls. Strict
+- `tests/test_protocol.py` checks the specification's wire-level claims with raw zenoh calls. Strict
   `xfail` tests pin the two known bugs (`;` in RPC arguments, Enum fields).
 - `tests/test_schema.py` checks every generated schema against the JSON Schema 2020-12
   meta-schema and validates real `sr_rehydrate` payloads against their schema. Adds
@@ -199,9 +673,9 @@
 
 - **`source_sn` is counted per object topic, not per field name.** `Session.source_info` keyed
   its sequence counter by the relative field path, so every object on a session sharing a
-  field name (e.g. `image`) advanced the same counter, while different fields of one object
+  field name (for example `image`) advanced the same counter, while different fields of one object
   had unrelated counters. Sequence numbers are now monotonic per source entity (zid + eid),
-  i.e. one counter per object's publisher, matching zenoh's own `source_sn` semantics, so a
+  that is, one counter per object's publisher, matching zenoh's own `source_sn` semantics, so a
   subscriber on `<topic>/**` can use them for gap and reorder detection. `Session.source_info()` no longer takes a `path` argument.
 
 - **The CLI no longer opens two zenoh sessions.** `cli.py` constructed its own `Session()`
@@ -237,7 +711,7 @@
 
 - **`synq topic watch --no-truncate` no longer truncates long values.** The watch output
   passed an explicit `overflow="ellipsis"` to rich, which overrides the console's soft-wrap
-  setting, so long payloads (e.g. base64 `!!binary` images) were cut off with `…` even with
+  setting, so long payloads (for example base64 `!!binary` images) were cut off with `…` even with
   `--no-truncate` or when piped. The ellipsis is now only applied when truncation is enabled.
 
 ## v0.1.3
@@ -255,26 +729,33 @@
 - **RPC schema generation no longer crashes on modules using `from __future__ import annotations`.**
   `get_schema()` used `inspect.signature()` annotations directly, which are raw strings under
   PEP 563 deferred evaluation, breaking `resolve_type()` for any `@remote_method` parameter or
-  return type in such a module (e.g. `SpiriCamera.Camera`). Parameter and return type hints are
+  return type in such a module (for example `SpiriCamera.Camera`). Parameter and return type hints are
   now resolved via `typing.get_type_hints()` instead.
 
 - **`SyncableObject`'s self-echo filter now keys on the specific publisher, not the whole
   zenoh session.** `_zenoh_receive_changes` used to skip a sample if its `zid` matched the
   local session's `zid` -- but a `zid` identifies an entire zenoh `Session`, shared by every
-  `SyncableObject` constructed on it. Two objects on the same session (e.g. an authoritative
+  `SyncableObject` constructed on it. Two objects on the same session (for example an authoritative
   object and a separate mirror subscribed to its topic in the same process) collided: the
   mirror's subscriber discarded the authoritative object's genuine publishes as if they were
-  its own echo, so the mirror silently stopped updating after its initial rehydrate. The
+  its own echo, so the mirror stopped updating after its initial rehydrate. The
   filter now compares each sample's source against the ids of this object's own declared
   publishers (snapshotted per-instance at `sync()` time), so only an object's actual own
   publish is filtered.
 
 - **`click` is now a direct dependency again.** It was dropped after removing the
-  `help-all` command (the only place we imported it directly), on the assumption
+  `help-all` command (the only place that imported it directly), on the assumption
   that `typer` always pulls it in transitively. That assumption doesn't hold for
   every `typer` release/resolution, and `uv run spirisynq` / `uvx spirisynq` broke
   without it. Declaring `click>=8.3.3` directly keeps the CLI working regardless
   of what `typer` happens to declare.
+
+- **An answer that keeps the character the shell ate.** A GitHub runner's bash made `mo` the word of
+  `host/completion/robot/@mo` - `@` is in bash's default `COMP_WORDBREAKS` - and then removed `@mo`
+  when it inserted an answer, because readline doesn't break at `@`: the line ended up reading
+  `host/completion/robot/move`, and an answer carrying the whole argument got pasted twice. An
+  answer now keeps a character bash broke at that readline doesn't break at, so it replaces exactly
+  what the shell removes. Both wrong forms are measured in runs `47546471935` and `47673635648`.
 
 ### Improvements
 
@@ -305,7 +786,7 @@
 - **Replaced timing sleeps before zenoh publishes with `matching_status.matching` polls.**
   Several tests used `time.sleep()` to wait for subscription routing to propagate before
   publishing a message. The fix polls `obj.synq_publisher.matching_status.matching` instead,
-  which resolves as soon as the router has registered the subscriber — no fixed wait needed.
+  which resolves as soon as the router has registered the subscriber: no fixed wait needed.
 
 ### Internal
 
@@ -314,7 +795,7 @@
   a lock around every serialize/deserialize call and a non-trivial `IsolatedYAML`
   subclass to work around emitter state poisoning and class-level dict aliasing.
   PyYAML creates a fresh `Loader`/`Dumper` instance per call, so there is no
-  shared state between threads at all — no locks needed. The `IsolatedYAML`
+  shared state between threads at all: no locks needed. The `IsolatedYAML`
   workaround is removed; a new `SessionSerializer` class in `SpiriSynq/serializer.py`
   holds per-session `SafeLoader`/`SafeDumper` subclasses with registered types in
   their class-level dicts. PyYAML 6.0.3+ also ships free-threaded (`cp314t`) wheels,
@@ -348,7 +829,7 @@
 - **`SyncableObject` now tracks `synq_mtime`: the monotonic timestamp of the last received remote update.**
   Set to `time.monotonic()` whenever a remote update is successfully applied;
   `-1` before any remote update arrives. Useful for detecting stale objects or
-  diagnosing receive latency. Never published or synced — monotonic clocks are
+  diagnosing receive latency. Never published or synced: monotonic clocks are
   process-local and meaningless across nodes.
 
 ### Tests
@@ -358,7 +839,7 @@
   connect to it via `zenoh_test_config()` with multicast scouting disabled. This
   eliminates cross-test interference from UDP broadcast and makes tests faster and
   more deterministic. A `_send_and_wait` retry helper was added to handle the
-  remaining cases where zenoh may silently drop a message before a subscriber is
+  remaining cases where zenoh may drop a message without warning before a subscriber is
   ready. CLI tests now share the CLI's own session (`synq_session=cli_session`)
   rather than creating independent sessions, fixing intermittent isolation failures.
 
@@ -370,12 +851,12 @@
   But ruamel.yaml's representer only checks the exact type at serialize time,
   so `RootFrame` values raised `RepresenterError` at runtime. Fixed by adding
   `yaml_tag`, `to_yaml`, and `from_yaml` to `RootFrame`, and by tightening
-  `_is_representable` to check the exact type only — matching what ruamel.yaml
+  `_is_representable` to check the exact type only: matching what ruamel.yaml
   actually does. `RootFrame` round-trips correctly through YAML so
   `isinstance(frame, RootFrame)` is preserved after deserialization.
 
 - **CLI `topic call` now exits with code 2 when no reply is received.**
-  Previously, calling a non-existent or unreachable RPC endpoint would silently
+  Previously, calling a non-existent or unreachable RPC endpoint would
   succeed (exit 0). Now the CLI detects the empty-reply case and exits with
   code 2, making it distinguishable from an RPC error (exit 1).
 
