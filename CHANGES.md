@@ -745,11 +745,12 @@
   without it. Declaring `click>=8.3.3` directly keeps the CLI working regardless
   of what `typer` happens to declare.
 
-- **An answer that lands where the shell puts one.** A GitHub runner's bash split
-  `host/completion/robot/@mo` at the `@` - its `COMP_WORDBREAKS` has it - and then inserted what
-  came back from before the `@`, because readline doesn't break there: the line ended up reading
-  `host/completion/robot/move`. An answer is now cut back to bash's word only where a character
-  readline breaks at sits at that split; otherwise it carries the whole argument.
+- **An answer that keeps the character the shell ate.** A GitHub runner's bash made `mo` the word of
+  `host/completion/robot/@mo` - `@` is in bash's default `COMP_WORDBREAKS` - and then removed `@mo`
+  when it inserted an answer, because readline doesn't break at `@`: the line ended up reading
+  `host/completion/robot/move`, and an answer carrying the whole argument got pasted twice. An
+  answer now keeps a character bash broke at that readline doesn't break at, so it replaces exactly
+  what the shell removes. Both wrong forms are measured in runs `47546471935` and `47673635648`.
 
 ### Improvements
 

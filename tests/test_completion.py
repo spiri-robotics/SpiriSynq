@@ -257,14 +257,16 @@ def test_bash_answers_relative_to_its_word_after_an_equals(fake):
     assert bash("synq topic call host/robot/@move ga", "ga") == ["gait="]
 
 
-def test_bash_answers_from_the_whole_word_when_its_split_is_not_one_readline_shares(fake):
-    # A GitHub runner's bash made "mo" the word of "host/robot/@mo" (its COMP_WORDBREAKS has `@`)
-    # and then replaced text from before the `@`, leaving "host/robot/move": readline doesn't break
-    # at `@`, so only an answer carrying the whole argument lands in place. Measured in run
-    # 47546471935, job 145756101600.
-    assert bash("synq topic call host/robot/@mo", "mo") == ["host/robot/@move"]
-    # ... and every candidate carries the path, so bash's own common-prefix insert stays aligned.
-    assert bash("synq topic watch host/ro", "ro") == ["host/robot", "host/robot/"]
+def test_bash_keeps_the_break_character_readline_does_not_share(fake):
+    # `@` is in bash's default COMP_WORDBREAKS but not in the characters readline breaks a word at,
+    # so for the word "mo" of "host/robot/@mo" bash removes "@mo" when it inserts: an answer that
+    # starts at the word ("move") left "host/robot/move", and one carrying the whole argument was
+    # pasted twice. Measured on runners in runs 47546471935 and 47673635648. `/` is a different
+    # case: it breaks nothing, so an answer starts at the beginning of the argument there.
+    assert bash("synq topic call host/robot/@mo", "mo") == ["@move"]
+    # `/` is in neither set, so bash never hands us a word that starts after one: the whole
+    # argument is the word and the answer carries it whole.
+    assert bash("synq topic watch host/ro", "host/ro") == ["host/robot", "host/robot/"]
 
 
 def test_bash_fallback_reads_the_environment_and_starts_the_server(cache, monkeypatch, started):

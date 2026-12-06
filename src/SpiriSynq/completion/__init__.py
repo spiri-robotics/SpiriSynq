@@ -439,14 +439,17 @@ class BashComplete(typer_shells.BashComplete):
         args, incomplete = self.get_completion_args()
         _, cur = self.get_request() or ("", incomplete)
         # What bash cut before its word: "gait=" for "gait=w", whose word is "w", and "gait" when
-        # its word is the "=" itself. Cut an answer back by that much only where a character
-        # readline breaks at sits at the split, since readline decides what an answer replaces. A
-        # profile can add e.g. `@` to COMP_WORDBREAKS without readline breaking there: the word is
-        # then "mo" of "host/robot/@mo", and only the whole argument lands in place.
+        # its word is the "=" itself. An answer is cut back by that much, because an answer replaces
+        # what bash called the word. But `@` is in bash's default COMP_WORDBREAKS and not in
+        # readline's set of characters it breaks at, and then the text an answer replaces starts one
+        # character earlier than the word does: for the word "mo" of "host/robot/@mo", "@mo" goes
+        # away. So keep that character in the answer. Measured on a GitHub runner in runs
+        # 47546471935 and 47673635648: an answer without it left "host/robot/move", and the whole
+        # argument was pasted twice.
         split_off = incomplete[: len(incomplete) - len(cur)] if incomplete.endswith(cur) else ""
         before = incomplete[len(split_off) - 1 : len(split_off)]
-        if cur[:1] not in SHARED_BREAKS and before not in SHARED_BREAKS:
-            split_off = ""
+        if cur[:1] not in SHARED_BREAKS and before not in SHARED_BREAKS and before:
+            split_off = split_off[:-1]
         values = [item.value for item in self.get_completions(args, incomplete)]
         return "\n".join(v.removeprefix(split_off) for v in values if v.startswith(split_off))
 
