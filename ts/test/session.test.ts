@@ -222,7 +222,7 @@ function declarePack(Battery: any) {
     .fields({ charge: t.int().default(0), name: t.str() })
     .property("full", (self: any) => self.charge >= 10)
     .method("twice", (self: any) => self.charge * 2)
-    .onOwner("topping up", "charge", (_self: any, value: number) => topped.push(value))
+    .onOwner("topping up", "charge", (self: any) => topped.push(self.charge))
     .remote("fill", {
       params: { liters: t.int().default(10) },
       returns: t.int(),

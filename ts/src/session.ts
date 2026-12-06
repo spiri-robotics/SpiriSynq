@@ -608,13 +608,14 @@ class ObjectState {
     signal(this.every, field, this.values[field]);
   }
 
+  /** Run the callbacks watching `field`. Each gets the object and which field changed: it reads the
+   * new value off the object, so what an earlier callback left there is what the next one sees. */
   private callbacks(list: readonly { name: string; fields: string[]; fn: Listener }[], field: string): void {
     for (const cb of list) {
       if (!cb.fields.includes(field) || this.running.has(cb.name)) continue;
       this.running.add(cb.name);
       try {
-        if (cb.fields.length > 1) cb.fn(this.instance, this.values[field], field);
-        else cb.fn(this.instance, this.values[field]);
+        cb.fn(this.instance, { triggerField: field });
       } finally {
         this.running.delete(cb.name);
       }

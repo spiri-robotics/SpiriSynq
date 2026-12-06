@@ -139,6 +139,14 @@
   issue. It is a block scalar now, and all seven workflow files parse.
 ### Improvements
 
+- **A field callback takes the object, not the value.** `@on_change.owner` and `@on_change.mirror`
+  handlers are called with one argument: the object. They read what changed from it, so what an
+  earlier handler left there is what the next one sees. A handler that watches several fields adds a
+  `trigger_field` keyword to learn which one changed; nothing is passed to one that doesn't ask. In
+  TypeScript the same handler takes `(self, change)`, with `change.triggerField`. The value was never
+  the newest word on the field anyway: a callback that clamps or scales one sees its own write.
+  Code written as `def cb(self, value)` now fails at the call, which is what the pinning test does.
+  WASM code keeps the old argument list until the core's `on_change_mirror` role drops it (#4340fe2).
 - **A TypeScript type names its own id.** `typeId` is part of what a type is, so a page can
   compare what discovery answers with the type it searched for.
 - The README describes this release: pip and npm install, one owner and mirror sample per language, both checked against the code.

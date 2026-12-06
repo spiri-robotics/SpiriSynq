@@ -595,7 +595,7 @@ class SyncableObject:
                 self._synq_id, type(self).synq_key_of(path), to_value(value)
             )
         if self.synq_authoritive and mode != APPLIED:
-            self._synq_callbacks("owner", path, value)
+            self._synq_callbacks("owner", path)
 
     def _synq_send(self, path: str, value) -> None:
         cls = type(self)
@@ -611,7 +611,7 @@ class SyncableObject:
         if sample._send is not None:
             raise RuntimeError(f"{path}_before_send returned without sending")
 
-    def _synq_callbacks(self, side: str, path: str, value) -> None:
+    def _synq_callbacks(self, side: str, path: str) -> None:
         _, callbacks = type(self)._synq_member_map()
         for callback in callbacks:
             if callback.side != side or path not in callback.fields:
@@ -623,7 +623,7 @@ class SyncableObject:
             running.add(token)
             try:
                 with _applying(self, NORMAL if side == "owner" else LOCAL):
-                    callback.run(self, path, value)
+                    callback.run(self, path)
             finally:
                 running.discard(token)
 
@@ -701,7 +701,7 @@ class SyncableObject:
             if not self._synq_set(path, value):
                 self._synq_bad(path, "the dataclass holding it is None")
                 return
-            self._synq_callbacks("owner" if self.synq_authoritive else "mirror", path, value)
+            self._synq_callbacks("owner" if self.synq_authoritive else "mirror", path)
         if self.synq_authoritive:
             return
         if any(e.get("role") == "on_change_mirror" for e in self._synq_wasm().values()):

@@ -2,10 +2,11 @@
 
 ```python
 @on_change.owner("current_a")
-def track_peak(self, value: float) -> None: ...
+def track_peak(self) -> None: ...
 ```
 
-A callback watching several fields is also given the one that changed, as `field`.
+The handler gets the object and nothing else, and reads the new value from it. A callback watching
+several fields can ask which one changed with a `trigger_field` keyword.
 
 Also SpiriSynq's way of running `async def` signal handlers, which psygnal leaves to a program
 (`AsyncHandlers`): started as a task on the loop emitting the signal, or run to the end in an
@@ -26,7 +27,10 @@ from SpiriSynq.session import _running_loop
 
 
 class OnChange:
-    """A method run on the owner, or on each mirror, when one of its fields changes."""
+    """A method run on the owner, or on each mirror, when one of its fields changes.
+
+    The handler gets the object and nothing else. It reads the new value from the object, so what a
+    callback earlier in the chain left there is what the next one sees."""
 
     def __init__(self, side: str, fields: tuple[str, ...], func: Callable):
         if not fields:
@@ -42,6 +46,9 @@ class OnChange:
         self.fields = fields
         self.func = func
         self.name = getattr(func, "__name__", "callback")
+        # Whether the handler names `trigger_field`: only one that asks gets it, so a handler
+        # written for one field stays as short as that field.
+        self.wants_trigger = _wants_trigger(func)
 
     def __set_name__(self, owner, name):
         self.name = name
@@ -51,11 +58,23 @@ class OnChange:
             return self
         return self.func.__get__(obj, objtype)
 
-    def run(self, obj, field: str, value) -> None:
-        if len(self.fields) > 1:
-            self.func(obj, value, field=field)
+    def run(self, obj, field: str) -> None:
+        """Run the handler on `obj`: it reads what changed from the object itself, and learns which
+        field did only if it asks."""
+        if self.wants_trigger:
+            self.func(obj, trigger_field=field)
         else:
-            self.func(obj, value)
+            self.func(obj)
+
+
+def _wants_trigger(func) -> bool:
+    try:
+        params = inspect.signature(func).parameters
+    except (TypeError, ValueError):  # a callable with no inspectable signature
+        return False
+    return "trigger_field" in params or any(
+        p.kind is inspect.Parameter.VAR_KEYWORD for p in params.values()
+    )
 
 
 class on_change:  # noqa: N801 - used as a decorator namespace: @on_change.owner(...)
@@ -63,14 +82,16 @@ class on_change:  # noqa: N801 - used as a decorator namespace: @on_change.owner
 
     @staticmethod
     def owner(*fields: str) -> Callable[[Callable], OnChange]:
-        """Run on the owner each time one of `fields` changes, however it changed. Fields it
-        sets are published."""
+        """Run on the owner each time one of `fields` changes, however it changed. The handler takes
+        only `self`, and reads what changed from the object; a `trigger_field` keyword names which
+        of several fields did. Fields it sets are published."""
         return lambda func: OnChange("owner", fields, func)
 
     @staticmethod
     def mirror(*fields: str) -> Callable[[Callable], OnChange]:
-        """Run on each mirror each time a new value of one of `fields` arrives. Fields it sets
-        change only that mirror's copy."""
+        """Run on each mirror each time a new value of one of `fields` arrives. The handler takes
+        only `self`, and reads what changed from the object; a `trigger_field` keyword names which
+        of several fields did. Fields it sets change only that mirror's copy."""
         return lambda func: OnChange("mirror", fields, func)
 
 

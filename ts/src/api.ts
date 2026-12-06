@@ -198,11 +198,12 @@ export interface TypeBuilder<Fs extends FieldMap, M, Calls> extends AnyType {
   ): TypeBuilder<Fs, M, Calls & { [K in N]: Call<P, Async<ValueOf<F>>> }>;
 
   onOwner<K extends keyof Fs & string>(
-    name: string, field: K, fn: (self: Self<Fs, M>, value: ValueOf<Fs[K]>) => void,
+    name: string, field: K | K[],
+    fn: (self: Self<Fs, M>, change: { triggerField: K }) => void,
   ): TypeBuilder<Fs, M, Calls>;
   onMirror<K extends keyof Fs & string>(
-    name: string, field: K,
-    fn: ((self: Self<Fs, M>, value: ValueOf<Fs[K]>) => void) | Wasm<any>,
+    name: string, field: K | K[],
+    fn: ((self: Self<Fs, M>, change: { triggerField: K }) => void) | Wasm<any>,
   ): TypeBuilder<Fs, M, Calls>;
   hooks<K extends keyof Fs & string>(field: K, hooks: {
     beforeSend?(self: Self<Fs, M>, value: ValueOf<Fs[K]>, sample: Sample): void;

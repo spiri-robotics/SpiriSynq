@@ -161,18 +161,18 @@ test("a TypeScript owner, mirrored and called from Python", async () => {
   await owner.synq.close();
 });
 
-// Whether a mirror's callback runs for values that arrive during rehydrate is #e628f72's to decide, so
-// this case says nothing about it: it checks the owner's hook, and that a mirror's hook runs for a
-// change that arrives after the copy follows the field.
+// Whether a mirror's callback runs for values that arrive during rehydrate is pinned below: this case
+// checks the owner's hook, and that a mirror's hook runs for a change that arrives after the copy
+// follows the field.
 test("callbacks on the owner and on mirrors", async () => {
   const Meter = synq
     .type("Meter", { id: "0b2d4f6a-8c1e-4a3b-9d5f-7e9a1b3c5d72:1" })
     .fields({ current_a: t.float(), peak_a: t.float(), smoothed_a: t.float().qos(qos.background) })
-    .onOwner("track_peak", "current_a", (self, value: number) => {
-      if (value > self.peak_a) self.peak_a = value;
+    .onOwner("track_peak", "current_a", (self) => {
+      if (self.current_a > self.peak_a) self.peak_a = self.current_a;
     })
-    .onMirror("smooth", "current_a", (self, value: number) => {
-      self.smoothed_a = 0.5 * self.smoothed_a + 0.5 * value;
+    .onMirror("smooth", "current_a", (self) => {
+      self.smoothed_a = 0.5 * self.smoothed_a + 0.5 * self.current_a;
     });
   const owner = await Meter.own("meter");
   owner.current_a = 31;
@@ -183,9 +183,31 @@ test("callbacks on the owner and on mirrors", async () => {
   await until(() => mirror.current_a === 12);
   owner.current_a = 20;
   await until(() => mirror.current_a === 20);
-  // Only the change that arrived after the mirror followed the field runs the hook: 0.5*0 + 0.5*20.
+  // The change that arrived after the mirror followed the field is what runs the hook: 0.5*0 + 0.5*20.
+  // The state this binding fetched when the mirror opened went into the object without a callback: it's
+  // the copy's starting point, not a change. Python's binding runs a callback for that state instead,
+  // and the handler sees only what the fetch left; its test pins that. Neither drops a later change.
   assert.equal(mirror.smoothed_a, 10);
   assert.equal(owner.smoothed_a, 0); // a mirror callback's writes stay on the mirror
   await mirror.synq.close();
   await owner.synq.close();
 });
+
+test("a callback gets the object, and which of its fields changed", async () => {
+  const Pair = synq
+    .type("Pair", { id: "0b2d4f6a-8c1e-4a3b-9d5f-7e9a1b3c5d73:1" })
+    .fields({ a: t.int(), b: t.int(), seen: t.str() })
+    .onOwner("note", ["a", "b"], (self, change) => {
+      self.seen = `${change.triggerField}:${self.a}/${self.b}`; // the value is read off the object
+    })
+    .onOwner("double", "a", (self) => {
+      self.b = 2 * self.a; // what the next callback then sees
+    });
+  const pair = await Pair.own("pair");
+  pair.a = 3;
+  assert.equal(pair.b, 6);
+  // `note` ran for a, then again when `double` set b: the second naming b, and seeing both values.
+  assert.equal(pair.seen, "b:3/6");
+  await pair.synq.close();
+});
+

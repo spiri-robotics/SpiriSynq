@@ -400,11 +400,13 @@ class Position(SyncableObject):
     def __post_init__(self):
         super().__post_init__()
         if self.synq_authoritive:
-            self._follow_parent(self.relative_to)
+            self._follow_parent()
 
     @on_change.owner("relative_to")
-    def _follow_parent(self, frame: SpatialFrame) -> None:
+    def _follow_parent(self) -> None:
+        """Follow whatever `relative_to` names now: a root frame, or another Position's topic."""
         self._unfollow_parent()
+        frame = self.relative_to
         if isinstance(frame, RootFrame):
             self._update_pos()
             return
@@ -428,7 +430,7 @@ class Position(SyncableObject):
         self._update_pos()
 
     @on_change.owner("mount")
-    def _on_mount_change(self, _mount: Pose | None) -> None:
+    def _on_mount_change(self) -> None:
         self._update_pos()
 
     def _parent_pose(self) -> Pose | None:
