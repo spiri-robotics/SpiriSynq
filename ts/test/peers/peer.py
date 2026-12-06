@@ -85,8 +85,30 @@ class Scene(SyncableObject):
         return "py:" + sample.decode()
 
 
+@dataclass
+class Streamer(SyncableObject):
+    """A field no mirror receives until it asks for that field by name.
+
+    The TypeScript tests hold the same type, so each copy checks the other's subscribing and
+    publishing of an on-demand field.
+    """
+
+    synq_type_id = "0f6b2d84-9c1a-4e73-b5d8-2a7c4e9f0b36:1"
+
+    batch: int = 0
+    frame: str = ""
+    frame_on_demand = True
+
+
 # The inventory types are owned by name, so their methods have Python code behind them.
-TYPES = {"Battery": Battery, "Crate": Crate, "Depot": Depot, "Rack": Rack, "Scene": Scene}
+TYPES = {
+    "Battery": Battery,
+    "Crate": Crate,
+    "Depot": Depot,
+    "Rack": Rack,
+    "Scene": Scene,
+    "Streamer": Streamer,
+}
 objects: dict[str, SyncableObject] = {}
 watchers: dict[str, object] = {}
 node: object | None = None  # the session's zenoh node, for watches
@@ -220,6 +242,15 @@ def run(op: dict) -> None:
         sample = _core.Sample(op["text"].encode(), op["encoding"])
         obj.synq_session.node.send_raw(obj._synq_id, type(obj).synq_key_of(op["field"]), sample)
         say("done")
+    elif kind == "subscribe":
+        # Hold a subscription to an on-demand field: its samples arrive only while someone asks.
+        say("done", objects[op["name"]].synq_subscribe(op["field"]))
+    elif kind == "unsubscribe":
+        # The last hold lets go, and the owner stops publishing the field.
+        say("done", objects[op["name"]].synq_unsubscribe(op["field"]))
+    elif kind == "listeners":
+        # What the owner answers: is anyone listening to this field right now?
+        say("listeners", objects[op["name"]].synq_has_listeners(op["field"]))
     elif kind == "watchkey":
         # A bare watch on a key: how many puts one write actually makes.
         watchers[op["name"]] = node.watch(op["key"])

@@ -14,6 +14,7 @@ let net: Net;
 let peer: Proc;
 let batteryId: string;
 let Battery: any;
+let Streamer: any;
 let Holder: any;
 let holderSchema: object;
 let wantedStop: () => void;
@@ -25,6 +26,8 @@ before(async () => {
   const schemas = await peer.expect("schema");
   batteryId = schemas.Battery.$id;
   Battery = synq.fromSchema(schemas.Battery);
+  // The peer's on-demand field, read from the same schema: `@frame` becomes `frame`.
+  Streamer = synq.fromSchema(schemas.Streamer);
   Holder = synq
     .type("Holder", { id: HOLDER_ID })
     .fields({
@@ -366,15 +369,73 @@ test("a sample the copy can't read is reported, not applied", async () => {
   await mirror.synq.close();
 });
 
-test("an on-demand field takes no put, and an ordinary one takes no subscribe", async () => {
-  const h = await Holder.own("./wanted", { name: "demand" });
-  // The core gives an on-demand field no publisher: its value comes as samples, which needs hooks.
-  assert.throws(() => {
-    (h as any).wanted = new Uint8Array([1]);
-  }, /on-demand field travels as samples/);
-  // Only a copy that follows a field can ask to be told about it: an owner already knows.
-  await assert.rejects(() => (h as any).synq.subscribe("name"), /only a mirror can do this/);
-  await h.synq.close();
+test("a mirror receives an on-demand field only after it subscribes", async () => {
+  await ask({ op: "own", type: "Streamer", name: "s1", topic: "./s1", values: { batch: 3, frame: "first" } });
+  const mirror = await Streamer.mirror("py/s1");
+  await until(() => (mirror as any).batch === 3);
+  // The state a new mirror fetches leaves the on-demand field out, and nobody listens yet.
+  assert.equal((mirror as any).frame, "");
+  assert.equal(await ask({ op: "listeners", name: "s1", field: "frame" }, "listeners"), false);
+
+  // Subscribing fetches the field's last value, and then follows what the owner sends.
+  const stop = await mirror.synq.subscribe("frame");
+  await until(() => (mirror as any).frame === "first");
+  const listened = await askUntil(
+    { op: "listeners", name: "s1", field: "frame" },
+    "listeners",
+    (got: unknown) => got === true,
+  );
+  assert.equal(listened, true);
+
+  await ask({ op: "set", name: "s1", field: "frame", value: "second" });
+  await until(() => (mirror as any).frame === "second");
+
+  // Letting go ends the subscription, so the owner has nobody to publish to.
+  stop();
+  const gone = await askUntil(
+    { op: "listeners", name: "s1", field: "frame" },
+    "listeners",
+    (got: unknown) => got === false,
+  );
+  assert.equal(gone, false);
+  await mirror.synq.close();
+});
+
+test("a TypeScript owner publishes an on-demand field only to whoever subscribed", async () => {
+  const s = await Streamer.own("./feed", { batch: 1, frame: "one" });
+  assert.equal(s.synq.hasListeners("frame"), false);
+
+  // Python mirrors this object and asks for the on-demand field by name.
+  await ask({ op: "mirror", type: "Streamer", name: "f1", topic: "ts/feed" });
+  await ask({ op: "subscribe", name: "f1", field: "frame" });
+  await until(() => s.synq.hasListeners("frame"));
+
+  // The subscribe fetched the value the owner already had; a later write follows.
+  assert.equal(await askUntil({ op: "get", name: "f1", field: "frame" }, "value", (g: any) => g === "one"), "one");
+  s.frame = "two";
+  assert.equal(await askUntil({ op: "get", name: "f1", field: "frame" }, "value", (g: any) => g === "two"), "two");
+
+  // The mirror lets go, and the owner's publisher matches no subscriber again.
+  await ask({ op: "unsubscribe", name: "f1", field: "frame" });
+  await until(() => !s.synq.hasListeners("frame"));
+  await s.synq.close();
+});
+
+test("an ordinary field takes no subscribe, and an owner asks for none", async () => {
+  await ask({ op: "own", type: "Streamer", name: "s2", topic: "./s2", values: { batch: 7 } });
+  const m = await Streamer.mirror("py/s2");
+  await until(() => (m as any).batch === 7);
+  // A field every mirror already receives isn't one to subscribe to.
+  await assert.rejects(() => m.synq.subscribe("batch"), /isn't on demand/);
+  // Only a copy that follows a field can ask about it, and letting go twice says so. The core
+  // names the field by its key, which is where an on-demand field's `@` lives.
+  const stop = await m.synq.subscribe("frame");
+  stop();
+  await assert.rejects(async () => stop(), /not subscribed to `@frame`/);
+  const s = await Streamer.own("./quiet", { frame: "none" });
+  await assert.rejects(() => s.synq.subscribe("frame"), /only a mirror can do this/);
+  await m.synq.close();
+  await s.synq.close();
 });
 
 test("a schema the core won't take is named for its type", async () => {

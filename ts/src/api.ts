@@ -118,6 +118,9 @@ export interface SynqApi<Fs extends FieldMap> {
   onBadData(cb: (path: string, reason: string) => unknown): () => void;
   onListeners(cb: (path: string, listening: boolean) => unknown): () => void;
   hasListeners(field?: keyof Fs & string): boolean;
+  /** Ask for an on-demand field's samples, and fetch its last value. Each subscription is
+   * counted, so each part of a program holds its own; the function that comes back lets go. */
+  subscribe(path: string): Promise<() => void>;
   close(): Promise<void>;
 }
 

@@ -364,6 +364,28 @@ function structOf(d: Describes): StructLike | null {
   return f instanceof Field && f.kind === "struct" ? (f.item as StructLike) : null;
 }
 
+/** The path the core knows a field by. An on-demand field is written here without its `@`, which
+ * its key and the core's own path carry: `frame` here is `@frame` there. */
+function corePath(def: TypeDef, path: string): string {
+  let fields: Record<string, Describes> = def.parts.fieldMap;
+  const chunks: string[] = [];
+  for (const name of path.split("/")) {
+    const d = fields[name] ?? null;
+    if (d === null) return path;
+    chunks.push(settingsOf(d).onDemand ? `@${name}` : name);
+    fields = structOf(d)?.fieldMap ?? {};
+  }
+  return chunks.join("/");
+}
+
+/** The name this copy uses for a path the core named: each chunk without its leading `@`. */
+function memberPath(path: string): string {
+  return path
+    .split("/")
+    .map((chunk) => chunk.replace(/^@/, ""))
+    .join("/");
+}
+
 type Listener = (...args: any[]) => unknown;
 
 /** Run each, in a microtask of its own, so none runs in the middle of other code. */
@@ -445,18 +467,16 @@ class ObjectState {
   set(path: string, value: unknown): void {
     const d = describe(this.def, path);
     if (d === null) throw new TypeError(`${this.def.name} has no field \`${path}\``);
-    if (settingsOf(d).onDemand) {
-      throw new TypeError(
-        `${this.def.name}.${path}: an on-demand field travels as samples its owner sends, and sending those from TypeScript is after 1.0`,
-      );
-    }
+    // An on-demand field travels only while a mirror holds a subscription, and the core counts
+    // them: an owner that writes one with nobody listening keeps the value for the next subscriber.
     const hooks = this.fieldHooks(path);
     let changed = true;
     if (hooks === undefined) {
       if (!settingsOf(d).skipSync) {
         const text = wrap(value, d);
+        const key = corePath(this.def, path);
         changed = this.session.with((core, now) =>
-          this.local ? core.setFieldLocal(this.handle, path, text, now) : core.setField(this.handle, path, text, now),
+          this.local ? core.setFieldLocal(this.handle, key, text, now) : core.setField(this.handle, key, text, now),
         );
       }
     } else if (hooks.beforeSend !== undefined && !this.local && !settingsOf(d).skipSync) {
@@ -483,6 +503,7 @@ class ObjectState {
     beforeSend: (self: any, value: unknown, sample: unknown) => void,
   ): void {
     const d = describe(this.def, path) as Describes;
+    const key = corePath(this.def, path);
     const out: ((core: Core, now: number) => void)[] = [];
     let open = true;
     const once = () => {
@@ -509,7 +530,7 @@ class ObjectState {
         const attachment = options?.attachment ?? null;
         const [priority, reliable] = qosOf(options);
         out.push((core, now) =>
-          core.sendRaw(this.handle, path, payload, encoding, attachment, priority, reliable, now),
+          core.sendRaw(this.handle, key, payload, encoding, attachment, priority, reliable, now),
         );
       },
       sendValue: (
@@ -521,7 +542,7 @@ class ObjectState {
         const attachment = options?.attachment ?? null;
         const [priority, reliable] = qosOf(options);
         out.push((core, now) =>
-          core.sendValue(this.handle, path, text, attachment, priority, reliable, now),
+          core.sendValue(this.handle, key, text, attachment, priority, reliable, now),
         );
       },
     };
@@ -673,9 +694,11 @@ class ObjectState {
   notice(n: Notice): void {
     switch (n.kind) {
       case "incoming": {
-        const d = describe(this.def, n.path);
+        // The core names an on-demand field by its key, `@frame`; this copy writes it as `frame`.
+        const at = memberPath(n.path);
+        const d = describe(this.def, at);
         if (d === null) return;
-        const hooks = this.fieldHooks(n.path);
+        const hooks = this.fieldHooks(at);
         let value: unknown;
         if (n.raw !== undefined) {
           // A value that came with its own encoding goes to the field's `afterReceive`, which makes
@@ -683,17 +706,17 @@ class ObjectState {
           // didn't fit is.
           try {
             value = this.readRaw(
-              n.path,
+              at,
               n.raw as { payload: string; encoding: string; attachment?: string },
               d,
               hooks?.afterReceive,
             );
           } catch (e) {
-            this.emitBadData(n.path, `${n.path} is no value this copy can read: ${(e as Error).message}`);
+            this.emitBadData(at, `${at} is no value this copy can read: ${(e as Error).message}`);
             return;
           }
         } else {
-          value = this.decode(n.path, n, d);
+          value = this.decode(at, n, d);
         }
         let changed = true;
         if (n.raw === undefined && hooks === undefined) {
@@ -705,9 +728,9 @@ class ObjectState {
         }
         // A hooked field holds the sample its own code sent, which only the sender keeps, so a value
         // read by `afterReceive` goes straight into this copy.
-        this.store(n.path, value, d);
+        this.store(at, value, d);
         if (!changed && n.origin !== "rehydrate") return;
-        const field = n.path.split("/")[0];
+        const field = at.split("/")[0];
         if (!this.owner) {
           this.local = true;
           try {
@@ -718,12 +741,12 @@ class ObjectState {
           signal(this.signals.get(field) ?? [], this.values[field]);
           signal(this.every, field, this.values[field]);
         } else {
-          this.changed(n.path);
+          this.changed(at);
         }
         return;
       }
       case "badData":
-        this.emitBadData(n.path, n.reason);
+        this.emitBadData(memberPath(n.path), n.reason);
         return;
       case "rehydrated":
         // An incomplete fetch is no answer: the core fetches again once the owner appears.
@@ -737,7 +760,7 @@ class ObjectState {
         signal(this.aliveListeners, n.alive);
         return;
       case "listeners":
-        signal(this.listeners, n.path, n.listening);
+        signal(this.listeners, memberPath(n.path), n.listening);
         return;
       case "call":
         void this.answer(n);
@@ -828,10 +851,13 @@ class ObjectState {
       onAlive: (cb: Listener) => state.subscribeTo(state.aliveListeners, cb),
       onBadData: (cb: Listener) => state.subscribeTo(state.badData, cb),
       onListeners: (cb: Listener) => state.subscribeTo(state.listeners, cb),
-      hasListeners: (field?: string) => state.session.core.hasListeners(state.handle, field),
+      hasListeners: (field?: string) =>
+        state.session.core.hasListeners(state.handle, field === undefined ? undefined : corePath(state.def, field)),
       subscribe: async (path: string) => {
-        state.session.with((core, now) => core.subscribe(state.handle, path, now));
-        return () => state.session.with((core, now) => core.unsubscribe(state.handle, path, now));
+        // The core knows the field by its key: an on-demand one carries the `@` its member name omits.
+        const key = corePath(state.def, path);
+        state.session.with((core, now) => core.subscribe(state.handle, key, now));
+        return () => state.session.with((core, now) => core.unsubscribe(state.handle, key, now));
       },
       close: async () => state.close(),
     };
@@ -974,9 +1000,7 @@ export async function ownObject(def: TypeDef, topic: string, values: Record<stri
   const state = new ObjectState(s, def, handle, full, true, false);
   states.set(state.instance, state);
   state.constructing = true;
-  for (const [name, d] of Object.entries(def.parts.fieldMap)) {
-    // An on-demand field gets no put: its owner sends samples for it, which needs field hooks.
-    if (settingsOf(d).onDemand) continue;
+  for (const name of Object.keys(def.parts.fieldMap)) {
     const value = name in values ? values[name] : state.values[name];
     if (value !== undefined) state.set(name, value);
   }

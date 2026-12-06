@@ -83,6 +83,14 @@
   `onBadData` instead of applied. The bridge gained `sendValue` and `yamlDecode`, and `sendRaw` takes
   this sample's `priority` and `reliable`. Hooks on a struct's fields, WASM hooks and on-demand
   fields follow in their own tickets.
+
+- **An on-demand field works in TypeScript.** A field declared `.onDemand()` travels only to the copies
+  that asked for it: `await mirror.synq.subscribe("frame")` fetches its last value and follows the owner's
+  writes, and the function it returns lets go. An owner can write one, which the core sends out only while a
+  subscription is held; TypeScript names these fields by their member name, and the `@` their key carries
+  stays between the binding and the core. `ts/test/session.test.ts` checks both directions against Python,
+  including that a mirror which has not subscribed keeps the default until the next write.
+
 ### Fixes
 
 - **A generated TypeScript module imports its neighbours by a path Node can read.**
