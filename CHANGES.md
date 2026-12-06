@@ -229,6 +229,11 @@
   `Ready(..)` that hands over nothing is a fault. Sending a payload already in zenoh's container is
   tested on its own, without shared memory, so what it covers is covered on every box.
 ### Internal
+- **The prose job reads files, not the pull request's diff.** It ran Vale through an action
+  whose annotations come from reviewdog, which fetches the diff to decide what to report; the
+  API refuses a large one (`406 Sorry, the diff exceeded`), so a branch with a big diff showed
+  red as a reporting failure whatever its prose said. The job now installs the Vale release
+  nixpkgs ships and runs `make lint-docs`, the check a laptop runs.
 
 - **The wheel smoke test runs where CI puts it.** It takes the `synq` script beside the interpreter
   it is running on (an unactivated venv keeps its scripts off PATH), and the smoke steps name the
