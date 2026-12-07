@@ -44,12 +44,16 @@ export class ObjectNotFound<Ty extends AnyType = AnyType> extends Link<Ty> {
   constructor(
     topic: string,
     private readonly target: TypeDef,
+    /** What to do when this placeholder's target turns up after all: put the mirror where the
+     * placeholder sits. The binding supplies it when it follows a link. */
+    private readonly refill?: () => Promise<unknown>,
   ) {
     super(topic);
   }
 
-  /** Try again. */
+  /** Try again, and on success the field this placeholder sits in holds the mirror. */
   rebind(): Promise<any> {
+    if (this.refill !== undefined) return this.refill();
     return this.target.mirror(this.topic);
   }
 }
@@ -724,28 +728,54 @@ class ObjectState {
       follows.push({ path, topic, target: target! });
       return new Link(topic);
     });
-    for (const f of follows) this.follow(f.path, f.topic, f.target, value);
+    // A plain link field that already holds an object keeps it while the new target is fetched:
+    // a reader never sees the field drop to a bare link between the two.
+    const previous = path.includes("/") ? undefined : this.values[path];
+    const holds = previous !== undefined && (previous instanceof ObjectNotFound || !(previous instanceof Link));
+    if (follows.length === 1 && value instanceof Link && holds) {
+      this.follow(follows[0].path, follows[0].topic, follows[0].target, previous, true);
+      return previous;
+    }
+    const atRoot = value instanceof Link && follows.length === 1 && follows[0].topic === (value as Link).topic;
+    for (const f of follows) this.follow(f.path, f.topic, f.target, value, atRoot);
     return value;
   }
 
-  private follow(path: string, topic: string, target: TypeDef, value: unknown): void {
+  /**
+   * Mirror the target of a link, then put it where the link was read.
+   *
+   * `kept` is what the copy holds while this runs: the field's own value for a plain link field,
+   * and the value holding the link for one inside a struct or a collection. A newer write than
+   * `kept` means something arrived first, and that stands.
+   */
+  private follow(path: string, topic: string, target: TypeDef, kept: unknown, atRoot: boolean): void {
+    const field = path.split("/")[0];
+    /** Put what was fetched where the link was read, and tell whoever watches the field. */
+    const place = (value: unknown): void => {
+      if (this.closed) return;
+      if (atRoot) this.values[field] = value;
+      else replaceLink(this.values[field], topic, value);
+      signal(this.signals.get(field) ?? [], this.values[field]);
+      signal(this.every, field, this.values[field]);
+    };
+    /** `kept` still stands: nothing newer has been written to the field since this follow began. */
+    const current = () => !atRoot || this.values[field] === kept;
     const p = this.session
       .mirrorFor(target, topic)
       .then(
-        (mirror) => mirror,
-        () => new ObjectNotFound(topic, target),
-      )
-      .then((resolved) => {
-        if (this.closed) return;
-        const field = path.split("/")[0];
-        if (value instanceof Link && this.values[field] === value) {
-          this.values[field] = resolved;
-        } else {
-          replaceLink(this.values[field], topic, resolved);
-        }
-        signal(this.signals.get(field) ?? [], this.values[field]);
-        signal(this.every, field, this.values[field]);
-      });
+        (mirror) => {
+          if (current()) place(mirror);
+        },
+        () => {
+          // Nobody answers: the field holds the placeholder, and `rebind` fills it in.
+          const gone = new ObjectNotFound(topic, target, async () => {
+            const again = await this.session.mirrorFor(target, topic);
+            place(again);
+            return again;
+          });
+          if (current()) place(gone);
+        },
+      );
     this.pendingLinks.push(p);
   }
 
@@ -1121,14 +1151,15 @@ async function* toAsyncIterable(result: Iterable<unknown> | AsyncIterable<unknow
   yield* result as AsyncIterable<unknown>;
 }
 
-/** Replace a link inside a collection or struct, once it's followed. */
+/** Replace a link inside a collection or struct, once it's followed. A placeholder whose target
+ * didn't answer is replaced too, so `rebind` can put a mirror in the same place. */
 function replaceLink(holder: unknown, topic: string, resolved: unknown): void {
   if (holder === null || typeof holder !== "object") return;
   const entries: [unknown, unknown][] = Array.isArray(holder)
     ? holder.map((v, i) => [i, v])
     : Object.entries(holder as object);
   for (const [k, v] of entries) {
-    if (v instanceof Link && !(v instanceof ObjectNotFound) && v.topic === topic) {
+    if (v instanceof Link && v.topic === topic) {
       (holder as Record<string, unknown>)[k as string] = resolved;
     } else {
       replaceLink(v, topic, resolved);

@@ -191,6 +191,37 @@ class Photo(SyncableObject):
     jpeg: Jpeg = field(default_factory=Jpeg)
 
 
+@dataclass
+class Yard(SyncableObject):
+    """An object whose fields hold other objects, so those fields travel as links.
+
+    The TypeScript tests declare the same type, with the same link targets, so each copy checks what
+    the other writes at a link field, in a list and in a map. `device` holds one object, `spares` a
+    list and `spots` a map; all three are collections of links on the wire.
+    """
+
+    synq_type_id = "c8f1a63d-4b7e-49c2-a0d5-7e3b9f214c8a:1"
+
+    name: str = ""
+    device: Battery | None = None
+    spares: list[Battery] = field(default_factory=list)
+    spots: dict[str, Battery] = field(default_factory=dict)
+
+
+@dataclass
+class Twin(SyncableObject):
+    """An object that can hold another of its own type: a link to the type itself.
+
+    The TypeScript tests declare the same type, so each copy checks following a self-link the other
+    wrote.
+    """
+
+    synq_type_id = "6d0b8f24-3a5c-47e1-9b6d-8c2f4a0e5b73:1"
+
+    label: str = ""
+    other: "Twin | None" = None
+
+
 # The inventory types are owned by name, so their methods have Python code behind them.
 TYPES = {
     "Battery": Battery,
@@ -201,6 +232,8 @@ TYPES = {
     "Rack": Rack,
     "Scene": Scene,
     "Streamer": Streamer,
+    "Twin": Twin,
+    "Yard": Yard,
 }
 objects: dict[str, SyncableObject] = {}
 watchers: dict[str, object] = {}
@@ -288,7 +321,9 @@ def run(op: dict) -> None:
                 **{k: native(v) for k, v in op.get("values", {}).items()},
             )
         else:
-            obj = cls.from_topic(op["topic"])
+            # `followLinks: false` asks for the links as they are, which is how a Python copy reads
+            # what the other language wrote at a link field.
+            obj = cls.from_topic(op["topic"], follow_links=op.get("followLinks", True))
         objects[name] = obj
 
         def report(field: str):

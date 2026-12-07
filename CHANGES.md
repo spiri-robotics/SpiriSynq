@@ -110,6 +110,17 @@
   has a key of its own to hook. `ts/test/hooks.test.ts` checks both directions against Python on a field
   that is on demand as well, and shows a copy without hooks getting its bad data at the nested path.
 
+- **Links in TypeScript follow, hold and rebind.** A field declared `t.link(Type)` takes the object
+  itself, a `Link` or nothing, on an owner and on a mirror, and what crosses is the target's topic. A
+  mirror follows each link by default: one mirror per target, shared at any depth and inside lists and
+  maps. While a new target is fetched the field holds the object it had, so a reader never sees a bare
+  link between two objects; a link nobody answers reads as `ObjectNotFound`, which carries the topic,
+  and its `rebind()` puts the mirror in the field the placeholder sat in, as Python's does. A copy made
+  with `{ followLinks: false }` keeps `Link`s instead, and `resolve(Type)` mirrors one when code asks.
+  A type that links to itself works, so a tree crosses in both directions. A link to an object of
+  another type is followed like any other, in both languages: #388893e holds the check the guide asks
+  for. `ts/test/links.test.ts` checks every case against Python on types both copies declare.
+
 ### Fixes
 
 - **A generated TypeScript module imports its neighbours by a path Node can read.**

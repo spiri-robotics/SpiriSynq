@@ -1,0 +1,237 @@
+// Fields that hold other syncable objects, which travel as links: an owner writing one in every form
+// it accepts, a mirror writing one to an object Python owns, collections of them, a mirror that
+// leaves them links, and a type that links to itself. The Python copy of the types is `Yard`, `Twin`
+// and `Battery` in `ts/test/peers/peer.py`.
+import assert from "node:assert/strict";
+import { after, before, test } from "node:test";
+
+import { Link, ObjectNotFound, synq, t } from "../src/index.js";
+import { network, python, until, type Net, type Proc } from "./net.js";
+
+const YARD_ID = "c8f1a63d-4b7e-49c2-a0d5-7e3b9f214c8a:1";
+const TWIN_ID = "6d0b8f24-3a5c-47e1-9b6d-8c2f4a0e5b73:1";
+
+let net: Net;
+let peer: Proc;
+
+/** The peer's own Battery, typed by the schema it serves: what a mirror of `py/b1` is. */
+let Battery: any;
+/** The same type id declared here, with no remote methods, so this file can own one. */
+let Cell: any;
+/** A copy of Python's `Yard`: one link field, a list of them and a map of them. */
+let Yard: any;
+/** What a copy of `Yard` couldn't read, as [path, message]. */
+const bad: [string, string][] = [];
+/** A copy of Python's `Twin`, which links to its own type. */
+let Twin: any;
+
+async function ask(op: object, answer = "done"): Promise<any> {
+  peer.send(JSON.stringify(op));
+  return peer.expect(answer);
+}
+
+/** Ask the peer for a field until it reads what `want` accepts, so a write has time to cross. */
+async function readBack(name: string, field: string, want: (got: any) => boolean, ms = 8000): Promise<any> {
+  const deadline = Date.now() + ms;
+  for (;;) {
+    const got = await ask({ op: "get", name, field }, "value");
+    if (want(got)) return got;
+    if (Date.now() > deadline) throw new Error(`${name}.${field} read ${JSON.stringify(got)}`);
+    await new Promise((resolve) => setTimeout(resolve, 50));
+  }
+}
+
+/** A copy that follows links holds the target object: the peer names it by its topic. */
+const followed = (topic: string) => (got: any) => got !== null && got.object === topic;
+
+/** A copy that doesn't, or an owner, holds the link itself. */
+const linked = (topic: string) => (got: any) => got !== null && got.link === topic;
+
+async function close(...objects: object[]) {
+  for (const o of objects) await (o as any)[Symbol.asyncDispose]();
+}
+
+before(async () => {
+  net = await network();
+  peer = await python(net, "peer");
+  const schemas = await peer.expect("schema");
+  Battery = synq.fromSchema(schemas.Battery);
+  Cell = synq.type("Battery", { id: schemas.Battery.$id }).fields({ voltage: t.float().default(12.5), label: t.str() });
+  Yard = synq.type("Yard", { id: YARD_ID }).fields({
+    name: t.str(),
+    device: t.link(Cell).optional(),
+    spares: t.list(t.link(Cell)),
+    spots: t.map(t.link(Cell)),
+  });
+  // A link to the type itself: the field needs the type, so the declaration takes two steps.
+  Twin = synq.type("Twin", { id: TWIN_ID }).fields({ label: t.str() });
+  Twin = Twin.fields({ other: t.link(Twin).optional() });
+  await synq.open({ connect: net.ws, baseTopic: "ts", callTimeout: 3000 });
+});
+
+after(async () => {
+  try {
+    (synq.session() as unknown as { close(): void }).close();
+  } catch {
+    /* already closed */
+  }
+  peer.stop();
+  net.stop();
+});
+
+test("an owner's link field takes an object, a Link or nothing, and Python reads the topic", async () => {
+  const yard = await Yard.own("./yard", { name: "home" });
+  const b1 = await Cell.own("./b1", { voltage: 3.2 });
+  const b2 = await Cell.own("./b2", { voltage: 1.5 });
+  // Two copies on the Python side: one follows the links it's given, one keeps them as links.
+  await ask({ op: "mirror", type: "Yard", name: "py", topic: "ts/yard" });
+  await ask({ op: "mirror", type: "Yard", name: "raw", topic: "ts/yard", followLinks: false });
+  await ask({ op: "alive", name: "py", alive: true }, "alive");
+
+  // An object owned here: what crosses is its topic, and a following copy resolves it.
+  (yard as any).device = b1;
+  assert.ok(followed("ts/b1")(await readBack("py", "device", followed("ts/b1"))));
+  assert.ok(linked("ts/b1")(await readBack("raw", "device", linked("ts/b1"))));
+
+  // A Link of one's own: the same wire value, with no object behind it here.
+  (yard as any).device = new Link("ts/b2");
+  assert.ok(followed("ts/b2")(await readBack("py", "device", followed("ts/b2"))));
+
+  // A mirror of an object Python owns: the link is to Python's topic, and it resolves there.
+  await ask({ op: "own", type: "Battery", name: "pb", topic: "b1", values: { voltage: 9.75 } });
+  const mirrored = await Battery.mirror("py/b1");
+  (yard as any).device = mirrored;
+  assert.ok(followed("py/b1")(await readBack("py", "device", followed("py/b1"))));
+
+  // A list of links and a map of them, in both kinds of copy.
+  (yard as any).spares = [b1, new Link("ts/b2")];
+  const spares = await readBack("raw", "spares", (got) => Array.isArray(got) && got.length === 2);
+  assert.deepEqual(spares, [{ link: "ts/b1" }, { link: "ts/b2" }]);
+  await readBack("py", "spares", (got) => Array.isArray(got) && got.every((v: any) => v?.object !== undefined));
+  assert.deepEqual((await ask({ op: "get", name: "py", field: "spares" }, "value")).map((v: any) => v?.object), [
+    "ts/b1",
+    "ts/b2",
+  ]);
+
+  (yard as any).spots = { first: b2 };
+  assert.deepEqual(await readBack("raw", "spots", (got) => got !== null && Object.keys(got).length === 1), {
+    first: { link: "ts/b2" },
+  });
+
+  // Nothing clears the field, and an empty collection clears that one.
+  (yard as any).device = null;
+  assert.equal(await readBack("py", "device", (got) => got === null), null);
+  (yard as any).spares = [];
+  assert.deepEqual(await readBack("raw", "spares", (got) => Array.isArray(got) && got.length === 0), []);
+
+  await close(yard, b1, b2, mirrored);
+});
+
+test("a mirror writes a link field of an object Python owns", async () => {
+  await ask({ op: "own", type: "Yard", name: "y", topic: "yard", values: { name: "north" } });
+  const mirror = await Yard.mirror("py/yard");
+
+  // A link to an object this process owns, given as the object itself: the write reaches the owner.
+  const local = await Cell.own("./b7", { voltage: 2.5 });
+  (mirror as any).device = local;
+  assert.ok(linked("ts/b7")(await readBack("y", "device", linked("ts/b7"))));
+
+  // And as a Link, which is the same write.
+  (mirror as any).device = new Link("ts/b8");
+  assert.ok(linked("ts/b8")(await readBack("y", "device", linked("ts/b8"))));
+
+  // A link in a list written by the mirror reaches the owner too.
+  (mirror as any).spares = [local];
+  assert.deepEqual(await readBack("y", "spares", (got) => Array.isArray(got) && got.length === 1), [{ link: "ts/b7" }]);
+
+  await close(mirror, local);
+});
+
+test("a mirror that leaves links alone keeps them as Links", async () => {
+  const unfollowed = await Yard.mirror("py/yard", { followLinks: false });
+  await until(() => (unfollowed as any).name === "north", 8000);
+
+  // The owner's link field changes; this copy takes the link and resolves nothing.
+  await ask({ op: "set", name: "y", field: "device", value: { link: "py/b1" } });
+  await until(() => (unfollowed as any).device instanceof Link && (unfollowed as any).device.topic === "py/b1");
+  assert.equal((unfollowed as any).device.voltage, undefined, "the field holds a Link, not a mirror");
+
+  // Resolving it by hand gets the object, with its state.
+  const resolved = await (unfollowed as any).device.resolve(Battery);
+  assert.equal(resolved.voltage, 9.75);
+
+  await close(unfollowed, resolved);
+});
+
+test("a followed link's field keeps the old object until the new one has its state", async () => {
+  await ask({ op: "own", type: "Battery", name: "b2", topic: "b2", values: { voltage: 5.5 } });
+  await ask({ op: "set", name: "y", field: "device", value: { link: "py/b2" } });
+  const mirror = await Yard.mirror("py/yard");
+  await until(() => (mirror as any).device?.voltage === 5.5, 8000);
+  const old = (mirror as any).device;
+
+  // Point the field at a topic nobody answers. Following it takes this session's call timeout,
+  // and all that while the field holds what it had: a reader never sees a bare link in between.
+  await ask({ op: "set", name: "y", field: "device", value: { link: "py/gone" } });
+  await readBack("y", "device", linked("py/gone"));
+  assert.equal((mirror as any).device, old, "the field kept the old mirror while the new one was fetched");
+
+  // When the try fails the placeholder takes its place; `rebind` fills that same place in.
+  await until(() => (mirror as any).device instanceof ObjectNotFound, 8000);
+  const gone = (mirror as any).device;
+  assert.equal(gone.topic, "py/gone");
+  await ask({ op: "own", type: "Battery", name: "gone", topic: "gone", values: { voltage: 4.25 } });
+  const rebound = await gone.rebind();
+  assert.equal(rebound.voltage, 4.25);
+  assert.equal((mirror as any).device, rebound, "rebind put the mirror in the field it replaced");
+
+  await close(mirror, old, rebound);
+});
+
+test("a link to another type is followed as any other link", async () => {
+  await ask({ op: "own", type: "Twin", name: "tw", topic: "tw", values: { label: "wrong" } });
+  const mirror = await Yard.mirror("py/yard");
+  (mirror as any).synq.onBadData((path: string, reason: string) => bad.push([path, reason]));
+  // A Python copy of the same object, which follows its links.
+  await ask({ op: "mirror", type: "Yard", name: "wt", topic: "py/yard" });
+
+  // `device` should hold a Battery and now points at a Twin. Neither copy checks the target's type
+  // id against the field's: the link resolves to an object of its own, and a field the target
+  // doesn't have takes its default. The guide says this is bad incoming data; making it so needs a
+  // check in the core, which #388893e holds.
+  await ask({ op: "set", name: "y", field: "device", value: { link: "py/tw" } });
+  await until(() => (mirror as any).device?.voltage === 12.5, 8000);
+  assert.deepEqual(bad, [], "nothing is reported as bad data");
+  assert.ok(followed("py/tw")(await readBack("wt", "device", followed("py/tw"))), "Python follows it too");
+
+  await close(mirror);
+});
+
+test("a placeholder made by hand mirrors its topic when rebound", async () => {
+  // A not-found placeholder carried from elsewhere has no field to fill, so `rebind` only mirrors.
+  const gone = new ObjectNotFound("py/b2", Cell);
+  const mirror = await gone.rebind();
+  assert.equal(mirror.voltage, 5.5);
+
+  await close(mirror);
+});
+
+test("a link to the type itself crosses in both directions", async () => {
+  const outer = await Twin.own("./t1", { label: "outer" });
+  const inner = await Twin.own("./t2", { label: "inner" });
+  await ask({ op: "mirror", type: "Twin", name: "pt1", topic: "ts/t1" });
+  await ask({ op: "alive", name: "pt1", alive: true }, "alive");
+
+  (outer as any).other = inner;
+  assert.ok(followed("ts/t2")(await readBack("pt1", "other", followed("ts/t2"))));
+
+  // Python writes a self-link; the TypeScript mirror follows it and reads the target's fields.
+  await ask({ op: "own", type: "Twin", name: "t3", topic: "t3", values: { label: "third" } });
+  await ask({ op: "own", type: "Twin", name: "t4", topic: "t4", values: { label: "fourth" } });
+  await ask({ op: "set", name: "t3", field: "other", value: { link: "py/t4" } });
+  const mirror = await Twin.mirror("py/t3");
+  assert.equal((mirror as any).label, "third");
+  await until(() => (mirror as any).other?.label === "fourth", 8000);
+
+  await close(outer, inner, mirror);
+});
