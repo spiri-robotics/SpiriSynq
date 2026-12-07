@@ -237,6 +237,36 @@ def test_one_topic_linked_from_two_places_is_refused_in_both(other):
     mirror.close()
 
 
+def test_a_followed_link_keeps_its_mirror_when_its_owner_goes_away(other):
+    """A target that closes after its state landed keeps its mirror: no placeholder, no notice.
+
+    Gate on a value that only arrives with state: `_synq_mirror_of` makes the linked mirror with
+    `from_topic(wait=False)`, so an `isinstance` check says nothing about a finished fetch
+    (#53a188b). Once the state is in, closing the target leaves the mirror where it was, with its
+    last values, and `synq_alive` turns false. A target that never answered is different: the
+    field holds a placeholder you can rebind (#388893e, pinned by `test_a_mirror_follows_links`).
+    TypeScript behaves the same way, pinned in `ts/test/links.test.ts`.
+    """
+    camera = Camera("robot/cam9", synq_authoritive=True, exposure=0.3)
+    robot = Robot("robot/shelf8", synq_authoritive=True)
+    robot.camera = Link("host/robot/cam9")
+    mirror = Robot.from_topic("host/robot/shelf8", session=other)
+    wait_for(lambda: getattr(mirror.camera, "exposure", None) == 0.3)
+    bad: list[tuple[str, str]] = []
+    mirror.synq_signal_bad_data.connect(lambda path, reason: bad.append((path, reason)))
+
+    camera.close()
+    wait_for(lambda: not mirror.camera.synq_alive)
+    assert isinstance(mirror.camera, Camera), type(mirror.camera)
+    assert mirror.camera.exposure == 0.3  # the last value it had, kept
+
+    with pytest.raises(AssertionError):  # a gone target is not bad incoming data: stays quiet
+        wait_for(lambda: len(bad) > 0, 1.0)
+
+    robot.close()
+    mirror.close()
+
+
 def test_two_entries_of_one_list_naming_one_topic_share_their_placeholder(other):
     """Two links to one topic in one list: both slots get a placeholder, one rebind fills both.
 

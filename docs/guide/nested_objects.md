@@ -289,3 +289,8 @@ Two fields can name one topic, and one list can hold two links to it. SpiriSynq 
 once, and each place then gets a placeholder of its own. One failure is therefore bad data at
 every field path that holds such a link, not only at the first, and each notice names that field.
 Rebinding fills only the field that asked: rebind each field you want filled.
+
+A link that was followed, and whose target then goes away, is a different case. The field keeps the
+mirror and the values it last had, and the copy reports that nobody answers for that object any more.
+Nothing fetches the state again for you: ask the mirror whether its owner is still there before you
+read past it.

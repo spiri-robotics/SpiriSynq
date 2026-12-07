@@ -81,51 +81,14 @@
   `attachment`; `sample.decode()` reads one written the usual way and refuses another encoding.
   What a hook returns is what the copy holds, and a sample that fails to read is reported on
   `onBadData` instead of applied. The bridge gained `sendValue` and `yamlDecode`, and `sendRaw` takes
-  this sample's `priority` and `reliable`. Hooks written in WebAssembly follow in their own ticket.
-
+  this sample's `priority` and `reliable`. Hooks on a struct's fields, WASM hooks and on-demand
+  fields follow in their own tickets.
 - **An on-demand field works in TypeScript.** A field declared `.onDemand()` travels only to the copies
   that asked for it: `await mirror.synq.subscribe("frame")` fetches its last value and follows the owner's
   writes, and the function it returns lets go. An owner can write one, which the core sends out only while a
   subscription is held; TypeScript names these fields by their member name, and the `@` their key carries
   stays between the binding and the core. `ts/test/session.test.ts` checks both directions against Python,
   including that a mirror which has not subscribed keeps the default until the next write.
-
-- **Raw remote methods and call hooks reach TypeScript.** `.remoteRaw("snapshot", { run,
-  beforeCall, afterCall })` carries samples instead of values: `run(self, query, args)` reads the key
-  the call arrived on, with its selector parameters, payload, encoding and attachment, and answers
-  with `Reply` objects of its own - `new Reply(payload, { encoding, attachment })` for bytes as they
-  are, `Reply.encode(value)` for one written the usual way. A caller's `beforeCall(self, call, args)`
-  sends the call once, either `call.sendArgs(args)` or a sample of its own through
-  `call.send({ payload, parameters, encoding, attachment })`, and a method's key template takes its
-  placeholders from the arguments, as Python fills them. `afterCall(self, replies)` reads each reply
-  as a sample and yields what callers see. An ordinary `.remote` takes both hooks too. The bridge
-  gained `callRaw`, `replyRaw` and `yamlEncode`; a raw method declared with no code at all, or with
-  WASM code, is refused by name.
-
-- **A struct's fields have hooks too.** `synq.struct(...).hooks("data", { beforeSend, afterReceive })`
-  gives one member of a struct code at each end of the trip, and it runs wherever that struct is used. A
-  hook's `self` is the struct that holds the field, so a JPEG can name its own quality in the sample it
-  sends; the binding resolves a nested path such as `jpeg/data` to that struct, and marks the field raw in
-  the core's settings at any depth. A frozen struct refuses hooks: its fields travel as one value, so none
-  has a key of its own to hook. `ts/test/hooks.test.ts` checks both directions against Python on a field
-  that is on demand as well, and shows a copy without hooks getting its bad data at the nested path.
-
-- **Links in TypeScript follow, hold and rebind.** A field declared `t.link(Type)` takes the object
-  itself, a `Link` or nothing, on an owner and on a mirror, and what crosses is the target's topic. A
-  mirror follows each link by default: one mirror per target, shared at any depth and inside lists and
-  maps. While a new target is fetched the field holds the object it had, so a reader never sees a bare
-  link between two objects; a link nobody answers reads as `ObjectNotFound`, which carries the topic,
-  and its `rebind()` puts the mirror in the field the placeholder sat in, as Python's does. A copy made
-  with `{ followLinks: false }` keeps `Link`s instead, and `resolve(Type)` mirrors one when code asks.
-  A type that links to itself works, so a tree crosses in both directions. A link to an object of
-  another type is followed like any other, in both languages: #388893e holds the check the guide asks
-  for. `ts/test/links.test.ts` checks every case against Python on types both copies declare.
-
-- **Bad data about a refused link reaches the object that holds it.** The core already refuses a
-  state fetch of another type; now the copy that followed the link passes the owner's reason to
-  `synq_signal_bad_data` / `onBadData`, at the path of the field the link sits in, and that field
-  holds a placeholder you can `rebind()`. A target that simply never answered is not bad data: it
-  stays a placeholder, and nothing is reported.
 
 ### Fixes
 
@@ -173,19 +136,6 @@
 - **`pypi-publish.yml` parses again.** The smoke step's `run:` value began with a quote, which YAML
   refuses, so every run of that workflow stopped before a job started and reported a workflow-file
   issue. It is a block scalar now, and all seven workflow files parse.
-- **A refused state fetch reads as a sentence in the log.** The notice for it carries no path, so
-  the warning printed `dropped a value for :`. It now says the object's state was dropped. What
-  `synq_signal_bad_data` receives is unchanged: `(path, reason)` with an empty path (#f8ca0f7).
-- **A refused state fetch says so in Python.** `Cls.from_topic` used to raise `nobody served <topic>`
-  whether the owner ignored the request or refused it as the wrong type; it now names the owner's
-  reason when there is one, as TypeScript already does (#3686c5e).
-- **A link followed from two fields fails in both of them.** One object can point at the same
-  topic twice, say from a list slot and a map entry: they shared a mirror, and when its state
-  fetch was refused only the field recorded first got an `ObjectNotFound` and reported the
-  reason. The other kept the mirror, filled with class defaults - what #388893e was meant to
-  prevent. Every field that holds such a link now gets its own placeholder and its own bad-data
-  notice, and rebinding fills only the place that asked (#cddf760).
-
 ### Improvements
 
 - **A field callback takes the object, not the value.** `@on_change.owner` and `@on_change.mirror`
@@ -236,29 +186,24 @@
   `ts/pkg` (544 KB) for the browser, without the generator, and `ts/pkg-gen` (612 KB) with it, which
   is what the command line runs. The generator is the Cargo feature `gen`, on by default and off for
   the browser build.
-- **The TypeScript pages say what this version does.** The getting-started page names what the
-  package holds and where its WebAssembly sits, and documents `synq.open`'s `wasm` option for a page
-  that can't fetch the engine next to its glue; Node runs the package too, which is where its own
-  command line and tests run. The chaining section says what a TypeScript pending call does today: it
-  has no `pipe` member. `rust/ARCHITECTURE.md` records what the binding covers, what it leaves out and
-  which ticket owns each gap, and names the calls and notices at the page boundary.
-- **A state fetch says what type it wants.** A mirror's full-state fetch carries the `$id` it was
-  opened for. An owner of another type answers `wrong type`, naming both ids, instead of its values:
-  a link to an object of the wrong type no longer fills a mirror with fields that object doesn't have.
-  Nothing reaches a bad-data handler yet; #388893e holds reporting it at the field the link sits in.
-- **The protocol page names the type a state fetch asks for.** `sr_rehydrate` carries
-  `type=<the $id wanted>`, and an owner of another type answers `wrong type` with no field
-  values: a binding written from the page now knows to check (#ae626c9; the behaviour landed in
-  6166ff6).
-- **A wrong-type link says what it leaves behind.** The guide now states that the owner refuses
-  the state fetch, so nothing arrives, the bad-data notice reaches the object holding the link at
-  the field's path, and the field holds a not-found placeholder (#8743d09).
-- **The guide says what two fields naming one link topic do.** One object can point at the same
-  topic twice, from two fields or from two entries of one list. `docs/guide/nested_objects.md`
-  now says the state is fetched once for that topic, that every place holding such a link gets a
-  placeholder and a bad-data notice of its own, and that rebinding fills only the field that
-  asked (#7ffe58f, following `ece9970`).
 
+- **Why poses are composed by their owners.** "Design and background" compares the pose tree with
+  ROS 2's tf: a `Position`'s owner composes `pose` on the device and publishes it only while
+  someone listens, so a narrow link carries only the final poses someone follows, where tf sends every edge to every
+  reader. It also says what tf does that a `Position` doesn't: history, and poses at a past time.
+- **Following keys, specified.** A new guide page describes `subscribe_key`: a read-only, live
+  map of the latest sample on every key a key expression matches, from any owner, dropping keys
+  that aren't sent for 30 seconds. An object can hold subscriptions of its own, set up in an open
+  callback (`@on_open.owner`, `@on_open.mirror`), and its WASM code reads them to see beyond its
+  own fields. Callbacks, specified anew, get only the object (and `trigger_field` if they take
+  it), read what they need from it, and can watch fields and subscriptions together. None of it
+  is in 1.0.0rc1. Document revision 0.8.
+- **What SpiriSynq does, and what Zenoh does.** A table in "Design and background" says, feature
+  by feature, whether SpiriSynq, Zenoh or a Zenoh router provides it, or both have their own
+  version: access control, rate limits and size limits on narrow links, storages and replication,
+  timestamps, liveliness, QoS, and repairing lost updates. Its section on WASM now explains the
+  design: what code goes in the schema and what stays on the owner, source for bundled
+  interpreters, code fetched by hash, why code blocks, and the sandbox.
 ### Tests
 
 - **The pty tests wait for the shell, not the clock.** `type_into` read for a fixed 1.5 seconds
@@ -327,38 +272,15 @@
   `Initializing(..)`): a box with none to give prints why and stops, and only a provider saying
   `Ready(..)` that hands over nothing is a fault. Sending a payload already in zenoh's container is
   tested on its own, without shared memory, so what it covers is covered on every box.
-
-- **A page calling its own remote method is pinned.** `ts/test/raw_methods.test.ts` shows an
-  ordinary method run by its owner gets no query to read, and a raw one refuses the call: only a
-  query carries a sample. The same file checks both caller hooks against Python, in both directions.
-
-- **A struct hook case waits for the sample, not for any record.** The case asked the Python peer
-  what its hooks read and took the first answer. An earlier record for that field carries its empty
-  default, so under load the payload assert saw `''` where `ffd803` was expected (measured in a full
-  run: 106 tests, 105 pass, 1 fail). `pyHooks` now asks until a record has bytes in its payload, and
-  the read-back of what Python's `after_receive` made waits for this sample too.
-- **One line for zenoh's `_anyke` marker.** A get that accepts replies on any key now writes the
-  marker by suffix, since every such get the core sends names the type it wants. The branch for a bare
-  marker was unreachable and left one line uncovered in `make rust-test`.
-- **A link to the wrong type is pinned in both languages.** Python: mirroring a `Robot` whose
-  `camera` link points at a `Tripod` gives an `ObjectNotFound` in the field and one bad-data record
-  at `camera`, naming both type ids. TypeScript: the same for a `Yard` pointed at a `Twin`.
-- **The un-inspectable callback arm is pinned.** A test hands `_wants_trigger` a C callable and a
-  non-callable, the two shapes `inspect.signature` refuses, so the fallback runs again and Python's
-  coverage gate holds: 3595 statements, 0 missed (#ebaf16d).
-- **A mirror of the wrong type is pinned in TypeScript.** A case mirrors a topic that serves a
-  `Twin` as a `Battery`, and reads the owner's refusal off the `TimeoutError`: both type ids, in
-  the message and on `refused`. The path existed since 988a13e untested (#27dd610).
-- **A refused link inside a collection is pinned in TypeScript.** A mirror of an object Python
-  owns gets a list and a map whose links point at another type: each slot holds an
-  `ObjectNotFound`, the reason arrives at each field's path, and rebinding is refused again
-  (#cddf760). Python matches for a list; its map case is wrong, and that stays on the card.
-- **Two links to one topic in one list are pinned in Python.** A field is fetched once per topic
-  it names, so two entries of `spares` naming one unfetched topic share a placeholder: both slots
-  hold the same `ObjectNotFound`, nobody serving it is not bad data so no notice arrives, and one
-  `rebind()` fills both slots (#adfde90, following `ece9970`).
-
 ### Internal
+- **Mutation testing gates every release.** A `vX.Y.Z` tag runs cargo-mutants on
+  `spirisynq-yaml`, `spirisynq-schema` and `spirisynq-core` (`.github/workflows/mutants.yml`, four
+  shards). Neither PyPI nor npm publishes if the tests miss a mutant. `make mutants` runs the same
+  thing locally, inside a Docker container with no network, the checkout mounted read-only and a
+  throwaway work volume. Each test binary of a mutated build checks that it's in a container
+  first, so `cargo mutants` run directly on the host stops at its baseline. More crates will join
+  the list as their missed mutants are handled, working out to the bindings.
+
 - **The prose job reads files, not the pull request's diff.** It ran Vale through an action
   whose annotations come from reviewdog, which fetches the diff to decide what to report; the
   API refuses a large one (`406 Sorry, the diff exceeded`), so a branch with a big diff showed

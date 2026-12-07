@@ -228,6 +228,26 @@ test("a mirror of a topic serving another type fails with the owner's reason", a
   assert.ok(why.includes("3f1c9a2e-5b7d-4e8f-a1c3-6d9b2e4f7a10"), why); // what was asked for
 });
 
+test("a followed link keeps its mirror when the owner goes away", async () => {
+  // Python owns both ends: the Battery at py/ba9 that `device` links to, and the Yard holding it.
+  await ask({ op: "own", type: "Battery", name: "ba9", topic: "ba9", values: { voltage: 3.1 } });
+  await ask({ op: "own", type: "Yard", name: "y9", topic: "yard9", values: { name: "nine" } });
+  await ask({ op: "set", name: "y9", field: "device", value: { link: "py/ba9" } });
+  const mirror = (await Yard.mirror("py/yard9")) as any;
+  const bad: [string, string][] = [];
+  mirror.synq.onBadData((path: string, reason: string) => bad.push([path, reason]));
+
+  // Gate on the value that only arrives with state: a linked mirror stands before its fetch ends.
+  await until(() => mirror.device?.voltage === 3.1, 20000);
+  await ask({ op: "close", name: "ba9" });
+  await until(() => mirror.device.synq.alive === false, 20000);
+  assert.equal(mirror.device.voltage, 3.1); // the last value it had, kept
+
+  await new Promise((r) => setTimeout(r, 1000));
+  assert.deepEqual(bad, [], JSON.stringify(bad)); // a target that goes away is not bad data (#53a188b)
+  await close(mirror);
+});
+
 test("a refused link inside a collection is a placeholder at its slot", async () => {
   await ask({ op: "own", type: "Twin", name: "tw8", topic: "tw8", values: { label: "x" } });
   await ask({ op: "own", type: "Yard", name: "y3", topic: "yard3", values: { name: "three" } });
