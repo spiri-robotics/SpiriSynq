@@ -179,6 +179,12 @@
 - **A refused state fetch says so in Python.** `Cls.from_topic` used to raise `nobody served <topic>`
   whether the owner ignored the request or refused it as the wrong type; it now names the owner's
   reason when there is one, as TypeScript already does (#3686c5e).
+- **A link followed from two fields fails in both of them.** One object can point at the same
+  topic twice, say from a list slot and a map entry: they shared a mirror, and when its state
+  fetch was refused only the field recorded first got an `ObjectNotFound` and reported the
+  reason. The other kept the mirror, filled with class defaults - what #388893e was meant to
+  prevent. Every field that holds such a link now gets its own placeholder and its own bad-data
+  notice, and rebinding fills only the place that asked (#cddf760).
 
 ### Improvements
 

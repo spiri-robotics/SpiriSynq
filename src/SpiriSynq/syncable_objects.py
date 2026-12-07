@@ -375,7 +375,9 @@ class SyncableObject:
         options = {cls.synq_key_of(p): f.options() for p, f in plan.items()}
         self._synq_ready = threading.Event()
         self._synq_links: dict[str, SyncableObject] = {}
-        self._synq_linked_from: tuple[weakref.ref, str] | None = None
+        # Every `(copy, field path)` whose value holds a link to this object: one mirror can
+        # serve several fields, and each of them needs its own placeholder (#cddf760).
+        self._synq_linked_from: list[tuple[weakref.ref, str]] = []
         # Why a state fetch was refused about this object: set by a `BadData` notice with no path.
         self._synq_refused: str | None = None
         node = session.node
@@ -746,14 +748,20 @@ class SyncableObject:
         if complete:
             self._synq_ready.set()
             return
-        # A link's mirror that nobody answers goes to a placeholder on its parent. A fetch the
-        # owner refused ends short while it stays alive, so being there is no answer (#388893e).
-        linked = self._synq_linked_from
-        if linked is None or (self.synq_alive and self._synq_refused is None):
+        # A link's mirror that nobody answers goes to a placeholder on the copy that followed it.
+        # A fetch the owner refused ends short while it stays alive, so being there is no answer
+        # (#388893e). One mirror can sit in several fields of one copy, or in two copies, and each
+        # place gets a placeholder of its own (#cddf760).
+        holders = [(ref(), path) for ref, path in self._synq_linked_from]
+        holders = [(copy, path) for copy, path in holders if copy is not None]
+        if not holders or (self.synq_alive and self._synq_refused is None):
             return
-        parent = linked[0]()
-        if parent is not None:
-            parent._synq_not_found(linked[1], self)
+        topic = self.synq_absolute_path
+        for copy, path in holders:
+            copy._synq_not_found(path, self)
+            if copy._synq_links.get(topic) is self:
+                del copy._synq_links[topic]
+        self.close()  # every place that held it has its placeholder now
 
     # --- links --------------------------------------------------------------------------------
 
@@ -777,37 +785,41 @@ class SyncableObject:
         mirror = self._synq_links.get(topic)
         if mirror is None or not isinstance(mirror, cls) or mirror._synq_id is None:
             mirror = cls.from_topic(topic, session=self.synq_session, wait=False)
-            mirror._synq_linked_from = (weakref.ref(self), path)
+            mirror._synq_linked_from = [(weakref.ref(self), path)]
             self._synq_links[topic] = mirror
+        elif not any(ref() is self and p == path for ref, p in mirror._synq_linked_from):
+            # The same field read the same topic again: one record per place it sits in.
+            mirror._synq_linked_from.append((weakref.ref(self), path))
         return mirror
 
     def _synq_not_found(self, path: str, mirror: SyncableObject) -> None:
         """A followed link's target isn't served: put a placeholder where its mirror was."""
         topic = mirror.synq_absolute_path
-        if self._synq_links.get(topic) is not mirror:
-            return
-        del self._synq_links[topic]
         placeholder = ObjectNotFound(topic)
         cls = type(mirror)
-        mirror.close()
+        if not self._synq_replace(path, mirror, placeholder):
+            return  # that place holds something else already: nothing to replace here
 
         def rebind(timeout):
             found = cls.from_topic(topic, session=self.synq_session, timeout=timeout)
-            found._synq_linked_from = (weakref.ref(self), path)
+            found._synq_linked_from = [(weakref.ref(self), path)]
             self._synq_links[topic] = found
             self._synq_replace(path, placeholder, found)
             return found
 
         object.__setattr__(placeholder, "_rebind", rebind)
-        self._synq_replace(path, mirror, placeholder)
         # An owner that refused the state says why: report it on the field that holds the link,
         # where a listener can see it. A target that simply never answered is not bad data.
         if mirror._synq_refused is not None:
             self._synq_bad(path, mirror._synq_refused)
 
-    def _synq_replace(self, path: str, old, new) -> None:
+    def _synq_replace(self, path: str, old, new) -> bool:
+        swapped = False
+
         def swap(value):
+            nonlocal swapped
             if value is old:
+                swapped = True
                 return new
             if isinstance(value, list):
                 return [swap(v) for v in value]
@@ -817,6 +829,7 @@ class SyncableObject:
 
         with _applying(self, QUIET):
             self._synq_set(path, swap(self._synq_get(path)))
+        return swapped
 
     # --- WASM ---------------------------------------------------------------------------------
 

@@ -194,3 +194,44 @@ def test_links_in_collections_that_cant_be_followed(other):
     wait_for(lambda: isinstance(mirror.spares[0], ObjectNotFound))
     wait_for(lambda: isinstance(mirror.cameras["x"], ObjectNotFound))
     assert isinstance(mirror.spares[1], Camera)
+
+
+def test_one_topic_linked_from_two_places_is_refused_in_both(other):
+    """Two fields whose links name one topic: each place gets a placeholder and a reason.
+
+    Fields follow their links, so one mirror can sit in a list slot and a map entry at once. When
+    the owner refuses that state fetch, both places have to say so (#388893e, #cddf760): before
+    this, only the field recorded first got its placeholder and reported, and the other kept a
+    mirror filled with class defaults. Rebinding one placeholder fills only its own place: the
+    other is a value of its own, and asking for it is the holder's business.
+    """
+    tripod = Tripod("robot/tripod", synq_authoritive=True, legs=4)
+    robot = Robot("robot/shelf", synq_authoritive=True)
+    mirror = Robot.from_topic("host/robot/shelf", session=other)
+    bad: list[tuple[str, str]] = []
+    mirror.synq_signal_bad_data.connect(lambda path, reason: bad.append((path, reason)))
+
+    robot.spares = [Link("host/robot/tripod")]
+    wait_for(lambda: len(bad) == 1)  # the list slot noticed
+    robot.cameras = {"front": Link("host/robot/tripod")}
+    wait_for(lambda: len(bad) == 2 and len(mirror.spares) == 1 and len(mirror.cameras) == 1)
+    assert sorted(path for path, _ in bad) == ["cameras", "spares"], bad
+    for _, reason in bad:
+        assert "wrong type" in reason, reason
+        assert "1a2b3c4d-0000-4000-8000-00000000000c" in reason  # the Tripod that serves the topic
+        assert "1a2b3c4d-0000-4000-8000-000000000003" in reason  # the Camera the field names
+
+    def placeholders() -> bool:
+        return isinstance(mirror.spares[0], ObjectNotFound) and isinstance(
+            mirror.cameras["front"], ObjectNotFound
+        )
+
+    wait_for(placeholders)
+    for slot in (mirror.spares[0], mirror.cameras["front"]):
+        with pytest.raises(TimeoutError) as got:
+            slot.rebind(timeout=0.5)
+        assert "wrong type" in str(got.value), str(got.value)
+
+    tripod.close()
+    robot.close()
+    mirror.close()
