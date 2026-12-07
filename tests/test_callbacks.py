@@ -40,6 +40,20 @@ class Battery(SyncableObject):
         self.limit = max(50, self.limit)  # sets its own field: doesn't run again
 
 
+def test_a_callback_whose_signature_cannot_be_read_is_not_asked_for_its_trigger():
+    """Some callables answer nothing to `inspect.signature`; those take the object alone.
+
+    A callback written in C (a method of an extension type) has no Python signature, so
+    `_wants_trigger` cannot look for its `trigger_field` keyword and treats it as one that
+    didn't ask.
+    """
+    import math
+
+    from SpiriSynq.callbacks import _wants_trigger
+
+    assert not _wants_trigger(math.cos)  # a C callable: inspect raises ValueError
+    assert not _wants_trigger(object())  # not callable at all: inspect raises TypeError
+
 def test_owner_callbacks_run_however_a_field_changes(other):
     battery = Battery("battery", synq_authoritive=True)
     battery.current_a = 31.0
