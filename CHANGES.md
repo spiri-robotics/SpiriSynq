@@ -173,6 +173,10 @@
 - **`pypi-publish.yml` parses again.** The smoke step's `run:` value began with a quote, which YAML
   refuses, so every run of that workflow stopped before a job started and reported a workflow-file
   issue. It is a block scalar now, and all seven workflow files parse.
+- **A refused state fetch reads as a sentence in the log.** The notice for it carries no path, so
+  the warning printed `dropped a value for :`. It now says the object's state was dropped. What
+  `synq_signal_bad_data` receives is unchanged: `(path, reason)` with an empty path (#f8ca0f7).
+
 ### Improvements
 
 - **A field callback takes the object, not the value.** `@on_change.owner` and `@on_change.mirror`

@@ -647,7 +647,10 @@ class SyncableObject:
             self.synq_signal_listeners.emit(self._synq_path_of(notice.path), notice.listening)
 
     def _synq_bad(self, path: str, reason: str) -> None:
-        logger.warning(f"{self.synq_absolute_path}: dropped a value for {path}: {reason}")
+        # An empty path means the whole state was refused (#388893e), so name that rather than print
+        # a field list with a hole in it. What listeners get stays `("", reason)`.
+        what = f"dropped a value for {path}" if path else "dropped the state it was offered"
+        logger.warning(f"{self.synq_absolute_path}: {what}: {reason}")
         self.synq_signal_bad_data.emit(path, reason)
 
     def _synq_path_of(self, key: str) -> str | None:

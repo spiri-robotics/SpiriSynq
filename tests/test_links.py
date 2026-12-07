@@ -3,6 +3,7 @@
 from dataclasses import dataclass, field
 
 import pytest
+from loguru import logger
 
 from SpiriSynq import _core
 from SpiriSynq.link import Link, ObjectNotFound, check_topic
@@ -70,10 +71,18 @@ def test_a_link_to_another_type_is_refused_and_reported(other):
     # `camera` names a Camera and now points at a Tripod. The state fetch says what type it wants,
     # so the owner of that topic refuses it: nothing of the Tripod is applied, the field holds a
     # placeholder, and the reason arrives as bad data on the field the link sits in (#388893e).
-    robot.camera = Link("host/robot/tripod")
-    wait_for(lambda: isinstance(mirror.camera, ObjectNotFound))
+    warnings: list[str] = []
+    handler = logger.add(warnings.append, level="WARNING", format="{message}")
+    try:
+        robot.camera = Link("host/robot/tripod")
+        wait_for(lambda: isinstance(mirror.camera, ObjectNotFound))
+        wait_for(lambda: len(bad) > 0)
+    finally:
+        logger.remove(handler)
+    # What was dropped is the object's state, and the log says so rather than naming no field.
+    assert any("dropped the state it was offered: wrong type:" in w for w in warnings)
+    assert not any("for :" in w for w in warnings)
     assert mirror.camera.topic == "host/robot/tripod"
-    wait_for(lambda: len(bad) > 0)
     path, reason = bad[0]
     assert path == "camera"
     assert "wrong type" in reason
