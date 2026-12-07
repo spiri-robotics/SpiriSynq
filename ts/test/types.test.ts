@@ -150,12 +150,12 @@ test("what this version hasn't got throws by name", () => {
   }
   const loose = Flags as any;
   assert.throws(() => (Gps as any).hooks("latitude", {}), /Field hooks/);
-  assert.throws(() => loose.remoteRaw("x", {}), /remoteRaw/);
+  assert.throws(() => loose.remoteRaw("x", {}), /needs `run`, `beforeCall` or `afterCall`/);
+  assert.throws(() => loose.remoteRaw("y", { run: {} }), /WASM code/);
   // `code` is WASM code in the guide's API: any value for it goes unanswered.
   assert.throws(() => loose.property("x", t.float(), {}), /WASM code/);
   assert.throws(() => loose.method("x", () => {}, {}), /WASM code/);
   assert.throws(() => loose.remote("x", { run: {} }), /WASM code/);
-  assert.throws(() => loose.remote("x", { run() {}, beforeCall() {} }), /beforeCall/);
 });
 
 test("a type id is used as it stands when it is already a URN or a URL", () => {

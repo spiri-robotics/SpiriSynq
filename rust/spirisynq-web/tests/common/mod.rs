@@ -106,6 +106,10 @@ x-remote-methods:
   set_limit:
     parameters: {type: object, properties: {percent: {type: integer}}}
     returns: {type: integer}
+  write:
+    x-key: write/data/{path}
+    parameters: {type: object, properties: {path: {type: string}, offset: {type: integer}}}
+    returns: {}
 "##;
 
 pub fn battery() -> Arc<TypeSchema> {

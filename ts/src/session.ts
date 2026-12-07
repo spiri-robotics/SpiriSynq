@@ -5,7 +5,7 @@
 // notices are handled in a microtask after the code that caused them, never in the middle of
 // it, and signal handlers each run in a microtask of their own.
 
-import type { AnyType } from "./api.js";
+import type { AnyType, Query } from "./api.js";
 import { Core, loadCore } from "./core.js";
 import { RpcError, TimeoutError } from "./errors.js";
 import {
@@ -79,6 +79,39 @@ function randomBytes(n: number): Uint8Array {
 type Notice = { kind: string; [k: string]: any };
 
 let current: Session | null = null;
+
+/** One reply to a call: its own bytes, in an encoding of the sender's choosing. A raw remote
+ * method yields them; an `afterCall` reads them. */
+export class Reply {
+  readonly payload: Uint8Array;
+  readonly encoding: string;
+  readonly attachment: Uint8Array | null;
+
+  constructor(payload: Uint8Array = new Uint8Array(0), options?: { encoding?: string; attachment?: Uint8Array }) {
+    this.payload = payload;
+    this.encoding = options?.encoding ?? BYTES;
+    this.attachment = options?.attachment ?? null;
+  }
+
+  /** A reply carrying `value`, encoded the usual way. */
+  static encode(value: unknown): Reply {
+    return new Reply(session().core.yamlEncode(wrap(value, null)), { encoding: YAML });
+  }
+
+  /** The value this reply carries, decoded the usual way. */
+  decode(): unknown {
+    if (this.encoding !== YAML) {
+      throw new TypeError(`a \`${this.encoding}\` sample isn't written the usual way`);
+    }
+    return unwrapReply(session().core.yamlDecode(this.payload));
+  }
+}
+
+/** A payload read the usual way: what `Core.yamlDecode` answers with, taken as a value. */
+function unwrapReply(text: string): unknown {
+  const wrapped = JSON.parse(text) as { value: Json; marks?: { bytes?: (string | number)[][] } };
+  return unwrap(wrapped, null, (topic) => new Link(topic));
+}
 
 /** The session `synq.open` opened. */
 export function session(): Session {
@@ -776,49 +809,77 @@ class ObjectState {
   /** Answer a call with the method's code: one reply, or one per value of a stream. */
   private async answer(n: Notice): Promise<void> {
     const remote = this.def.parts.remotes[n.method];
-    const reply = (f: (core: Core, now: number) => void) => this.session.with(f);
+    const send = (f: (core: Core, now: number) => void) => this.session.with(f);
     try {
       if (remote?.run === undefined) throw new TypeError(`${this.def.name}.${n.method} has no code here`);
       const params = { isStruct: true, name: n.method, fieldMap: remote.params, isFrozen: true, tag: "" } as StructLike;
+      const query = this.queryOf(n);
+      if (remote.raw) {
+        // The core hands a raw method the sample and nothing else: arguments written the usual way
+        // are inside that sample, and this copy reads them itself.
+        const given =
+          query.payload !== null && query.encoding === YAML
+            ? (JSON.parse(this.session.core.yamlDecode(query.payload)) as { value: Json }).value
+            : {};
+        const args = argsWithDefaults(remote, { ...(given as Record<string, unknown>), ...n.keyArgs });
+        for await (const r of remote.run(this.instance, query, args) as AsyncIterable<Reply>) {
+          if (!(r instanceof Reply)) {
+            throw new TypeError(`${this.def.name}.${n.method} yields \`Reply\` objects, not ${typeof r}`);
+          }
+          send((core, now) => core.replyRaw(n.query, r.payload, r.encoding, r.attachment ?? undefined, now));
+        }
+        send((core, now) => core.finish(n.query, now));
+        return;
+      }
       const given = unwrap(n.args, params, (topic) => new Link(topic)) as Record<string, unknown>;
       const args = argsWithDefaults(remote, { ...given, ...n.keyArgs });
-      const query = { parameters: parameters(n.parameters), payload: null, attachment: null };
       const result = remote.run(this.instance, args, query);
       if (remote.stream) {
         for await (const value of result as AsyncIterable<unknown>) {
           const text = wrap(value, remote.returns);
-          reply((core, now) => core.reply(n.query, text, now));
+          send((core, now) => core.reply(n.query, text, now));
         }
       } else {
         const text = wrap(await result, remote.returns);
-        reply((core, now) => core.reply(n.query, text, now));
+        send((core, now) => core.reply(n.query, text, now));
       }
-      reply((core, now) => core.finish(n.query, now));
+      send((core, now) => core.finish(n.query, now));
     } catch (e) {
       const error = e as Error;
       // `name`, not the constructor's: a minified bundle renames classes but leaves Error.name.
       const kind = typeof error?.name === "string" && error.name ? error.name : "Error";
-      reply((core, now) => core.replyError(n.query, kind, String(error?.message ?? e), now));
+      send((core, now) => core.replyError(n.query, kind, String(error?.message ?? e), now));
     }
+  }
+
+  /** What a call carries besides its arguments: zenoh's selector parameters, and the sample sent
+   * with the query. A method that names no `query` parameter never sees it. */
+  private queryOf(n: Notice): Query {
+    const sample = n.payload;
+    return {
+      key: n.key,
+      parameters: parameters(n.parameters),
+      payload: sample === undefined || sample === null ? null : unbase64(sample.payload),
+      encoding: sample?.encoding ?? "",
+      attachment: sample?.attachment === undefined || sample.attachment === null ? null : unbase64(sample.attachment),
+    };
   }
 
   /** Call a remote method: on a mirror over the network, on the owner its own code. */
   call(remote: RemoteDef, given: Record<string, unknown> = {}): any {
     if (this.owner) {
+      if (remote.raw) {
+        throw new TypeError(`${this.def.name}.${remote.name} is a raw remote method: only a query can call it`);
+      }
       if (remote.run === undefined) throw new TypeError(`${this.def.name}.${remote.name} has no code here`);
       const result = remote.run(this.instance, argsWithDefaults(remote, given), null);
       return remote.stream ? toAsyncIterable(result) : Promise.resolve(result);
     }
-    const params = { isStruct: true, name: remote.name, fieldMap: remote.params, isFrozen: true, tag: "" } as StructLike;
-    const present = Object.fromEntries(Object.entries(given).filter(([, v]) => v !== undefined));
-    const args = wrap(present, { ...params, fieldMap: pick(remote.params, present) });
-    const options = JSON.stringify({ timeout: remote.timeout ?? this.session.callTimeout });
-    const handle = this.session.with((core, now) => core.call(this.handle, remote.name, args, options, now));
     const replies = new Stream<unknown>();
-    this.session.request(handle, (n) => {
+    const started = this.startCall(remote, given, (n) => {
       if (n.kind === "reply") {
         if (n.error !== undefined) replies.fail(new RpcError(n.error.kind, n.error.message));
-        else replies.push(unwrap(n.ok, remote.returns, (topic) => new Link(topic)));
+        else replies.push(this.readReply(remote, n.ok));
       } else if (n.kind === "ended") {
         if (n.end === "cutShort" && !remote.stream) {
           replies.fail(new TimeoutError(`${this.topic}: ${remote.name} got no answer`));
@@ -826,13 +887,103 @@ class ObjectState {
         replies.end();
       }
     });
-    if (remote.stream) return replies;
-    return (async () => {
-      for await (const value of replies) return value;
+    // An `afterCall` takes the replies as samples and makes the values the caller sees.
+    const out = started.then(() => (remote.afterCall === undefined ? replies : this.fold(remote, replies)));
+    if (remote.stream) {
+      // A caller that walks none of a stream must not leave its failure unhandled.
+      out.catch(() => undefined);
+      return (async function* () {
+        yield* await out;
+      })();
+    }
+    return out.then(async (values) => {
+      const got: unknown[] = [];
+      for await (const value of values as AsyncIterable<unknown>) got.push(value);
+      if (got.length > 1) throw new Error(`expected one result, got ${got.length}`);
       // A method that answers once leaves this line to reach only when the core cuts a reply short
       // without saying why: the caller then needs the same words as for an object that never answered.
-      throw new TimeoutError(`${this.topic}: ${remote.name} got no answer`);
+      if (got.length === 0) throw new TimeoutError(`${this.topic}: ${remote.name} got no answer`);
+      return got[0];
+    });
+  }
+
+  /** Send the call, through a `beforeCall` if the type declares one: it chooses the sample, once. */
+  private startCall(remote: RemoteDef, given: Record<string, unknown>, onNotice: (n: Notice) => void): Promise<void> {
+    const options = (extra: Record<string, unknown>): string =>
+      JSON.stringify({ timeout: remote.timeout ?? this.session.callTimeout, raw: true, ...extra });
+    const sendArgs = (args: Record<string, unknown>): void => {
+      const present = Object.fromEntries(Object.entries(args).filter(([, v]) => v !== undefined));
+      const params = { isStruct: true, name: remote.name, fieldMap: remote.params, isFrozen: true, tag: "" } as StructLike;
+      const text = wrap(present, { ...params, fieldMap: pick(remote.params, present) });
+      const handle = this.session.with((core, now) => core.call(this.handle, remote.name, text, options({}), now));
+      this.session.request(handle, onNotice);
+    };
+    if (remote.beforeCall === undefined) {
+      sendArgs(argsWithDefaults(remote, given));
+      return Promise.resolve();
+    }
+    return (async () => {
+      const bound = argsWithDefaults(remote, given);
+      let sent = false;
+      const once = (): void => {
+        if (sent) throw new Error("a beforeCall sends its call once");
+        sent = true;
+      };
+      // The method's key template picks which of the arguments travel in the key itself.
+      const keyArgs = (): string => {
+        const keys: Record<string, string> = {};
+        for (const name of placeholders(remote.key)) {
+          if (bound[name] !== undefined) keys[name] = String(bound[name]);
+        }
+        return JSON.stringify(keys);
+      };
+      await remote.beforeCall!(this.instance, {
+        sendArgs: async (args: Record<string, unknown>): Promise<void> => {
+          once();
+          sendArgs(args);
+        },
+        send: async (sample?: SendOptions): Promise<void> => {
+          once();
+          const handle = this.session.with((core, now) =>
+            core.callRaw(
+              this.handle,
+              remote.name,
+              keyArgs(),
+              sample?.payload ?? new Uint8Array(0),
+              sample?.encoding ?? BYTES,
+              sample?.attachment ?? undefined,
+              options({ parameters: formatParameters(sample?.parameters) }),
+              now,
+            ),
+          );
+          this.session.request(handle, onNotice);
+        },
+      }, bound);
+      if (!sent) throw new Error(`${remote.name}'s beforeCall returned without sending the call`);
     })();
+  }
+
+  /** One reply as this copy reads it: a value, or the sample itself for an `afterCall` to read. */
+  private readReply(remote: RemoteDef, ok: Json): unknown {
+    const raw = (ok as { raw?: { payload: string; encoding: string; attachment?: string } }).raw;
+    if (raw === undefined) return unwrap(ok as any, remote.returns, (topic) => new Link(topic));
+    const payload = unbase64(raw.payload);
+    const attachment = raw.attachment === undefined ? null : unbase64(raw.attachment);
+    if (remote.afterCall !== undefined) {
+      return new Reply(payload, { encoding: raw.encoding, attachment: attachment ?? undefined });
+    }
+    // Bytes in an encoding of the sender's own are no value: the caller reads them as they are.
+    if (raw.encoding !== YAML) return payload;
+    const wrapped = JSON.parse(this.session.core.yamlDecode(payload)) as {
+      value: Json;
+      marks?: { bytes?: (string | number)[][] };
+    };
+    return unwrap(wrapped, remote.returns, (topic) => new Link(topic));
+  }
+
+  /** What an `afterCall` makes of the replies this call got. */
+  private async *fold(remote: RemoteDef, replies: Stream<unknown>): AsyncIterable<unknown> {
+    for await (const value of remote.afterCall!(this.instance, replies as AsyncIterable<Reply>)) yield value;
   }
 
   private api(): object {
@@ -897,6 +1048,30 @@ function argsWithDefaults(remote: RemoteDef, given: Record<string, unknown>): Re
     args[name] = given[name] !== undefined ? given[name] : defaultOf(d);
   }
   return args;
+}
+
+/** What a `beforeCall` sends the call with: the query's own sample. */
+type SendOptions = {
+  payload?: Uint8Array;
+  /** zenoh's selector parameters, as text or by name. */
+  parameters?: string | Record<string, string>;
+  encoding?: string;
+  attachment?: Uint8Array | null;
+};
+
+/** zenoh's selector parameters, from text or a mapping by name. */
+function formatParameters(textOrMap: string | Record<string, string> | undefined): string {
+  if (textOrMap === undefined) return "";
+  if (typeof textOrMap === "string") return textOrMap;
+  return Object.entries(textOrMap)
+    .map(([k, v]) => `${k}=${v}`)
+    .join(";");
+}
+
+/** The names a method's key template leaves open: `{path}`, and `{rest:**}` for the whole tail. */
+function placeholders(key: string | undefined): string[] {
+  if (key === undefined) return [];
+  return [...key.matchAll(/\{([^{}:]+)(?::\*\*)?\}/g)].map((m) => m[1]);
 }
 
 function parameters(text: string): Map<string, string> {
@@ -1072,5 +1247,12 @@ function objectOptions(def: TypeDef): string {
     }
   };
   add("", def.parts.fieldMap);
-  return JSON.stringify({ fields });
+  const out: { [k: string]: unknown } = { fields };
+  // A raw remote method reads the query's sample itself, in whatever encoding the caller chose, so
+  // the core hands it over instead of decoding it as arguments.
+  const rawMethods = Object.values(def.parts.remotes)
+    .filter((m) => m.raw)
+    .map((m) => m.name);
+  if (rawMethods.length > 0) out.rawMethods = rawMethods;
+  return JSON.stringify(out);
 }

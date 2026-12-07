@@ -91,6 +91,18 @@
   stays between the binding and the core. `ts/test/session.test.ts` checks both directions against Python,
   including that a mirror which has not subscribed keeps the default until the next write.
 
+- **Raw remote methods and call hooks reach TypeScript.** `.remoteRaw("snapshot", { run,
+  beforeCall, afterCall })` carries samples instead of values: `run(self, query, args)` reads the key
+  the call arrived on, with its selector parameters, payload, encoding and attachment, and answers
+  with `Reply` objects of its own - `new Reply(payload, { encoding, attachment })` for bytes as they
+  are, `Reply.encode(value)` for one written the usual way. A caller's `beforeCall(self, call, args)`
+  sends the call once, either `call.sendArgs(args)` or a sample of its own through
+  `call.send({ payload, parameters, encoding, attachment })`, and a method's key template takes its
+  placeholders from the arguments, as Python fills them. `afterCall(self, replies)` reads each reply
+  as a sample and yields what callers see. An ordinary `.remote` takes both hooks too. The bridge
+  gained `callRaw`, `replyRaw` and `yamlEncode`; a raw method declared with no code at all, or with
+  WASM code, is refused by name.
+
 ### Fixes
 
 - **A generated TypeScript module imports its neighbours by a path Node can read.**

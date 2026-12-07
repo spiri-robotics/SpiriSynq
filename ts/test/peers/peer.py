@@ -16,7 +16,7 @@ from inventory import Crate, Depot, Rack
 
 from SpiriSynq import _core, qos
 from SpiriSynq.link import Link
-from SpiriSynq.remote_callables import remote_method
+from SpiriSynq.remote_callables import Reply, remote_method, remote_method_raw
 from SpiriSynq.schema import class_from_schema, get_schema
 from SpiriSynq.session import Session
 from SpiriSynq.syncable_objects import Sample, SubSyncableDataclass, SyncableObject
@@ -86,6 +86,51 @@ class Scene(SyncableObject):
 
 
 @dataclass
+class Camera(SyncableObject):
+    """Remote methods that carry their own bytes: `snapshot` answers with samples of its own,
+    and `write` takes the sample the caller's `before_call` sent.
+
+    The TypeScript tests hold the same two methods, with their hooks written in TypeScript, so
+    each copy checks what the other sent: the key it filled, the encoding it kept, the bytes and
+    the attachment that arrived.
+    """
+
+    synq_type_id = "3f0a1b2c-4d5e-4f60-9a7b-8c9d0e1f2a3b:1"
+
+    taken_at: float = 0.0
+
+    @remote_method_raw(key="shot/{which}")
+    async def snapshot(self, query, which: str = "front", quality: int = 90):
+        """Two replies: the image as it is, then a header naming what the query carried."""
+        yield Reply(b"\xff\xd8jpeg\xff\xd9", encoding="image/jpeg", attachment=b"first")
+        yield Reply.encode(_what_the_query_carried(query, which=which, quality=quality))
+
+    @remote_method_raw(key="write/data/{path}")
+    async def write(self, query, path: str):
+        """One reply, written the usual way, naming what arrived."""
+        yield Reply.encode(_what_the_query_carried(query, path=path))
+
+    @remote_method
+    def flash(self, times: int = 1) -> int:
+        """An ordinary method beside the raw ones, so a caller's `before_call` can change the
+        arguments on their way out."""
+        self.taken_at += times
+        return int(self.taken_at)
+
+
+def _what_the_query_carried(query, **args) -> dict:
+    """What an owner saw in its `Query`, as one value: the bytes and header as text."""
+    return {
+        "key": query.key,
+        "parameters": dict(query.parameters),
+        "payload": "" if query.payload is None else query.payload.decode(),
+        "encoding": "" if query.encoding is None else query.encoding,
+        "attachment": "" if query.attachment is None else query.attachment.decode(),
+        **args,
+    }
+
+
+@dataclass
 class Streamer(SyncableObject):
     """A field no mirror receives until it asks for that field by name.
 
@@ -103,6 +148,7 @@ class Streamer(SyncableObject):
 # The inventory types are owned by name, so their methods have Python code behind them.
 TYPES = {
     "Battery": Battery,
+    "Camera": Camera,
     "Crate": Crate,
     "Depot": Depot,
     "Rack": Rack,

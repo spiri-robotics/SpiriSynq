@@ -8,7 +8,7 @@ import * as sessions from "./session.js";
 import * as types from "./types.js";
 
 export { RpcError, TimeoutError } from "./errors.js";
-export { Link, ObjectNotFound } from "./session.js";
+export { Link, ObjectNotFound, Reply } from "./session.js";
 export type {
   AnyType,
   CallBuilder,

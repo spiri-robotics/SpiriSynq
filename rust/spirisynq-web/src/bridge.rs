@@ -74,6 +74,25 @@ pub fn json_value(json: &Json) -> Value {
     }
 }
 
+/// A JSON scalar as the text a key template wants: `12` not `"12"`, and no quotes of their own.
+fn json_text(value: &Json) -> String {
+    match value {
+        Json::String(s) => s.clone(),
+        other => other.to_string(),
+    }
+}
+
+/// A type schema with nothing in it, for a value only its own marks guide: `Reply.encode`'s.
+fn any_type() -> Result<TypeSchema, String> {
+    TypeSchema::from_value(json_value(&json!({
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "x-spirisynq-schema": 3,
+        "$id": "urn:uuid:00000000-0000-4000-8000-000000000000:1",
+        "properties": {},
+    })))
+    .map_err(fail)
+}
+
 fn sample_json(sample: &Sample) -> Json {
     let mut out = json!({
         "payload": BASE64.encode(sample.payload.bytes()),
@@ -496,13 +515,98 @@ impl Bridge {
                 .and_then(Json::as_str)
                 .unwrap_or("")
                 .to_string(),
-            raw_replies: false,
+            raw_replies: options.get("raw").and_then(Json::as_bool).unwrap_or(false),
         };
         let request = self
             .runtime
             .with(ms(now), |s| s.call(id, method, args, options))
             .map_err(fail)?;
         Ok(self.requests.number(request))
+    }
+
+    /// Call a remote method with a sample of your own instead of encoded arguments: what a caller's
+    /// `beforeCall` does. `key_args` fills the method's key template, as `{"path": "logs/a.txt"}`.
+    /// The same `options` as [`call`](Self::call): `timeout`, `parameters` and `raw` (whether
+    /// replies come back as samples).
+    #[allow(clippy::too_many_arguments)]
+    pub fn call_raw(
+        &mut self,
+        object: u32,
+        method: &str,
+        key_args: &str,
+        payload: &[u8],
+        encoding: &str,
+        attachment: Option<Vec<u8>>,
+        options: &str,
+        now: f64,
+    ) -> Result<u32, String> {
+        let id = self.objects.id(object)?;
+        let given: Json = serde_json::from_str(key_args).map_err(fail)?;
+        let given = given
+            .as_object()
+            .ok_or("a call's key arguments are a mapping by name")?;
+        let args = given
+            .iter()
+            .map(|(k, v)| Ok((k.as_str(), json_text(v))))
+            .collect::<Result<Vec<(&str, String)>, String>>()?;
+        let args = args
+            .iter()
+            .map(|(k, v)| (*k, v.as_str()))
+            .collect::<Vec<_>>();
+        let sample = Sample {
+            payload: payload.to_vec().into(),
+            encoding: encoding.to_string(),
+            attachment: attachment.map(Into::into),
+        };
+        let options: Json = serde_json::from_str(options).map_err(fail)?;
+        let options = CallOptions {
+            timeout_ms: options
+                .get("timeout")
+                .and_then(Json::as_f64)
+                .map(|t| t as u64),
+            parameters: options
+                .get("parameters")
+                .and_then(Json::as_str)
+                .unwrap_or("")
+                .to_string(),
+            raw_replies: true,
+        };
+        let request = self
+            .runtime
+            .with(ms(now), |s| {
+                s.call_raw(id, method, &args, Some(sample), options)
+            })
+            .map_err(fail)?;
+        Ok(self.requests.number(request))
+    }
+
+    /// Write a value the usual way (YAML), as a raw method's `Reply.encode` does: the bytes, with no
+    /// schema to guide them. The value is given as everywhere else, as `{"value", "marks"}`.
+    pub fn yaml_encode(&self, value: &str) -> Result<Vec<u8>, String> {
+        unwrap(value, &Value::Map(Vec::new()), &any_type()?)
+            .and_then(|value| spirisynq_core::wire::yaml_sample(&value).map_err(fail))
+            .map(|sample| sample.payload.bytes().to_vec())
+    }
+
+    /// Reply to a call with a sample as it is: a raw method's own bytes, encoding and attachment.
+    pub fn reply_raw(
+        &mut self,
+        query: f64,
+        payload: &[u8],
+        encoding: &str,
+        attachment: Option<Vec<u8>>,
+        now: f64,
+    ) -> Result<(), String> {
+        let q = query as u64;
+        self.calls.get(&q).ok_or("no such call")?;
+        let sample = Sample {
+            payload: payload.to_vec().into(),
+            encoding: encoding.to_string(),
+            attachment: attachment.map(Into::into),
+        };
+        self.runtime
+            .with(ms(now), |s| s.reply_raw(QueryId(q), sample))
+            .map_err(fail)
     }
 
     /// Reply to a call with a value, `{"value", "marks"}`, read against the method's `returns`.
@@ -725,6 +829,11 @@ mod tests {
             "set_limit": {
                 "parameters": {"type": "object", "properties": {"percent": {"type": "integer"}}},
                 "returns": {"type": "integer"}
+            },
+            "write": {
+                "x-key": "write/data/{path}",
+                "parameters": {"type": "object", "properties": {"path": {"type": "string"}}},
+                "returns": {}
             }
         }
     }"#;
@@ -997,6 +1106,114 @@ mod tests {
             "ag=="
         );
         assert!(bridge.yaml_decode(b"{").is_err(), "not YAML at all");
+    }
+
+    #[test]
+    fn a_value_written_the_usual_way_encodes_to_its_payload() {
+        let bridge = bridge();
+        // Encode, then read back: what `Reply.encode` and `reply.decode()` do as a pair.
+        let bytes = bridge
+            .yaml_encode(r#"{"value": {"taken_at": 12.5, "note": null}}"#)
+            .expect("a value encodes");
+        assert_eq!(bytes, b"taken_at: 12.5\nnote: null\n");
+
+        // Marks travel with the value, as they do everywhere else: bytes stay bytes.
+        let bytes = bridge
+            .yaml_encode(r#"{"value": "ag==", "marks": {"bytes": [[]]}}"#)
+            .expect("the marked value encodes");
+        assert_eq!(bytes, b"!!binary \"ag==\"\n");
+        assert!(bridge.yaml_encode("{").is_err(), "not JSON at all");
+        assert!(
+            bridge
+                .yaml_encode(r#"{"value": 1, "marks": {"bytes": "x"}}"#)
+                .is_err(),
+            "a mark is a list of paths"
+        );
+    }
+
+    #[test]
+    fn a_raw_call_fills_its_key_template_with_text() {
+        let (mut bridge, handle, _) = bridge_with_object();
+        // A raw call needs no peer to answer it: what matters here is the key it asks for.
+        assert!(
+            bridge
+                .call_raw(
+                    handle,
+                    "write",
+                    r#"{"path": "logs/today.txt"}"#,
+                    b"chunk",
+                    "application/zlib",
+                    Some(vec![7u8]),
+                    r#"{"timeout": 100, "parameters": "a=1"}"#,
+                    0.0,
+                )
+                .is_ok(),
+            "the call goes out"
+        );
+        // A number crosses as the text of the key it fills.
+        assert!(
+            bridge
+                .call_raw(
+                    handle,
+                    "write",
+                    r#"{"path": 404}"#,
+                    b"",
+                    "zenoh/bytes",
+                    None,
+                    "{}",
+                    0.0,
+                )
+                .is_ok(),
+            "text either way"
+        );
+        assert!(
+            bridge
+                .call_raw(
+                    handle,
+                    "write",
+                    r#"{"other": "x"}"#,
+                    b"",
+                    "zenoh/bytes",
+                    None,
+                    "{}",
+                    0.0
+                )
+                .is_err(),
+            "a placeholder nobody fills"
+        );
+        assert!(
+            bridge
+                .call_raw(handle, "nothing", "{}", b"", "zenoh/bytes", None, "{}", 0.0)
+                .is_err(),
+            "no such method"
+        );
+        assert!(
+            bridge
+                .call_raw(handle, "write", "[1]", b"", "zenoh/bytes", None, "{}", 0.0)
+                .is_err(),
+            "key arguments are a mapping"
+        );
+        assert!(
+            bridge
+                .call_raw(
+                    handle,
+                    "write",
+                    "not json",
+                    b"",
+                    "zenoh/bytes",
+                    None,
+                    "{}",
+                    0.0
+                )
+                .is_err(),
+            "and JSON"
+        );
+        assert!(
+            bridge
+                .reply_raw(9_000.0, b"x", "text/plain", None, 0.0)
+                .is_err(),
+            "a reply answers a call the page has"
+        );
     }
 
     #[test]

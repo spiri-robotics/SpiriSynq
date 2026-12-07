@@ -9,7 +9,7 @@ use std::time::{Duration, Instant};
 
 use common::*;
 use serde_json::{Value as Json, json};
-use spirisynq_core::{ObjectOptions, Sample};
+use spirisynq_core::{CallOptions, ObjectOptions, Sample};
 use spirisynq_web::bridge::Bridge;
 
 /// `common::BATTERY` as JSON: what a page registers with `add_type`.
@@ -26,6 +26,11 @@ const SCHEMA: &str = r#"{
         "set_limit": {
             "parameters": {"type": "object", "properties": {"percent": {"type": "integer"}}},
             "returns": {"type": "integer"}
+        },
+        "write": {
+            "x-key": "write/data/{path}",
+            "parameters": {"type": "object", "properties": {"path": {"type": "string"}}},
+            "returns": {}
         }
     }
 }"#;
@@ -137,6 +142,20 @@ impl Page {
 }
 
 /// A native owner of `robot/battery` at 12.5 V.
+/// The same owner, with `write` answering as a raw method: its core hands the query over untouched.
+fn raw_owner(node: &spirisynq_zenoh::Node) -> spirisynq_core::ObjectId {
+    node.with(|s| {
+        let options = ObjectOptions {
+            raw_methods: vec!["write".into()],
+            ..ObjectOptions::default()
+        };
+        let owner = s.create_owner("robot/battery", battery(), options)?;
+        s.set_field(owner, "voltage", v("12.5"))?;
+        Ok::<_, spirisynq_core::Error>(owner)
+    })
+    .unwrap()
+}
+
 fn native_owner(node: &spirisynq_zenoh::Node) -> spirisynq_core::ObjectId {
     node.with(|s| {
         let owner = s.create_owner("robot/battery", battery(), ObjectOptions::default())?;
@@ -410,6 +429,185 @@ fn the_page_calls_a_native_owner() {
         schema["schema"]["x-remote-methods"]["set_limit"]["returns"]["type"],
         "integer"
     );
+}
+
+#[test]
+fn a_raw_call_carries_its_own_payload_and_gets_raw_replies() {
+    use base64::Engine as _;
+    use base64::engine::general_purpose::STANDARD;
+
+    let (node, address) = native();
+    raw_owner(&node);
+    let mut page = Page::connect(&address);
+    page.bridge.add_type(SCHEMA).unwrap();
+    let mirror = page.mirror("robot/battery", r#"{"rawMethods": ["write"]}"#);
+
+    // The caller's `beforeCall`: bytes of its own, its encoding and attachment, on a key the method's
+    // template fills.
+    let request = page
+        .bridge
+        .call_raw(
+            mirror,
+            "write",
+            r#"{"path": "logs/today.txt"}"#,
+            b"chunk",
+            "application/zlib",
+            Some(vec![7u8]),
+            r#"{"timeout": 5000, "parameters": "a=1;b=2"}"#,
+            page.now(),
+        )
+        .expect("the call goes out");
+    let call = pumping(&mut page, || {
+        native_wait(&node, |n| match n {
+            Notice::Call(call) => Some(call),
+            _ => None,
+        })
+    });
+    assert_eq!(call.method.as_str(), "write");
+    assert_eq!(
+        call.key_args,
+        [("path".to_string(), "logs/today.txt".into())]
+    );
+    assert_eq!(call.parameters, "a=1;b=2");
+    let sample = call.payload.clone().expect("the query carries its payload");
+    assert_eq!(
+        (sample.payload.bytes().as_ref(), sample.encoding.as_str()),
+        (b"chunk".as_slice(), "application/zlib")
+    );
+    assert_eq!(
+        sample.attachment.as_ref().map(|a| a.bytes().to_vec()),
+        Some(vec![7u8])
+    );
+
+    // The owner's raw method answers with samples of its own; the page gets them as they are.
+    node.with(|s| {
+        s.reply_raw(
+            call.query,
+            Sample {
+                payload: b"answer".to_vec().into(),
+                encoding: "text/plain".into(),
+                attachment: Some(vec![9u8].into()),
+            },
+        )?;
+        s.finish(call.query)
+    })
+    .unwrap();
+    let reply = page.wait_notice(|n| n["kind"] == "reply" && n["request"] == json!(request));
+    assert_eq!(
+        reply["ok"],
+        json!({"raw": {"payload": "YW5zd2Vy", "encoding": "text/plain", "attachment": "CQ=="}})
+    );
+    let ended = page.wait_notice(|n| n["kind"] == "ended" && n["request"] == json!(request));
+    assert_eq!(ended["end"], "done");
+
+    // A caller that asks for raw replies of a method that answers the usual way reads the sample
+    // back as a value: what `afterCall` does without one.
+    let yaml = page
+        .bridge
+        .call(
+            mirror,
+            "set_limit",
+            r#"{"value": {"percent": 80}}"#,
+            r#"{"raw": true}"#,
+            page.now(),
+        )
+        .expect("the call goes out");
+    let call = pumping(&mut page, || {
+        native_wait(&node, |n| match n {
+            Notice::Call(call) => Some(call),
+            _ => None,
+        })
+    });
+    node.with(|s| {
+        s.reply(call.query, &v("80"))?;
+        s.finish(call.query)
+    })
+    .unwrap();
+    let reply = page.wait_notice(|n| n["kind"] == "reply" && n["request"] == json!(yaml));
+    let raw = reply["ok"]["raw"].as_object().expect("a sample");
+    assert_eq!(raw["encoding"], "application/yaml");
+    let payload = STANDARD
+        .decode(raw["payload"].as_str().unwrap())
+        .expect("base64");
+    assert_eq!(
+        page.bridge
+            .yaml_decode(&payload)
+            .expect("the usual way reads"),
+        r#"{"value":80}"#
+    );
+}
+
+#[test]
+fn the_page_answers_a_call_with_its_own_bytes() {
+    let (node, address) = native();
+    let mut page = Page::connect(&address);
+    page.bridge.add_type(SCHEMA).unwrap();
+    let owner = page
+        .bridge
+        .create_owner(
+            "browser/battery",
+            1,
+            r#"{"rawMethods": ["write"]}"#,
+            page.now(),
+        )
+        .expect("an owner opens");
+    let options = ObjectOptions {
+        raw_methods: vec!["write".into()],
+        ..ObjectOptions::default()
+    };
+    let mirror = node
+        .with(|s| s.create_mirror("browser/battery", battery(), options))
+        .unwrap();
+    // Let both sides' key registrations reach zenoh before the query: a message sent to a
+    // subscriber the router doesn't know yet is dropped.
+    page.notices();
+
+    let request = node
+        .with(|s| {
+            s.call_raw(
+                mirror,
+                "write",
+                &[("path", "logs/today.txt")],
+                Some(Sample {
+                    payload: b"chunk".to_vec().into(),
+                    encoding: "application/zlib".into(),
+                    attachment: Some(vec![7u8].into()),
+                }),
+                CallOptions {
+                    raw_replies: true,
+                    ..CallOptions::default()
+                },
+            )
+        })
+        .unwrap();
+    // The call arrives with its payload as it came: the page's raw method reads it itself.
+    let call = page.wait_notice(|n| n["kind"] == "call");
+    assert_eq!(call["object"], owner);
+    assert_eq!(call["method"], "write");
+    assert_eq!(call["keyArgs"], json!({"path": "logs/today.txt"}));
+    assert_eq!(
+        call["payload"],
+        json!({"payload": "Y2h1bms=", "encoding": "application/zlib", "attachment": "Bw=="})
+    );
+    let query = call["query"].as_f64().expect("a query id");
+    page.bridge
+        .reply_raw(query, b"ok", "text/plain", None, page.now())
+        .expect("the reply goes out");
+    page.bridge
+        .finish(query, page.now())
+        .expect("the answer ends");
+    let result = pumping(&mut page, || {
+        native_wait(&node, |n| match n {
+            Notice::Reply { request: r, result } if r == request => Some(result),
+            _ => None,
+        })
+    });
+    let Ok(Data::Raw(sample)) = result else { panic!("a raw reply, not a value") };
+    assert_eq!(
+        (sample.payload.bytes().as_ref(), sample.encoding.as_str()),
+        (b"ok".as_slice(), "text/plain")
+    );
+    assert!(sample.attachment.is_none(), "none was given");
 }
 
 #[test]

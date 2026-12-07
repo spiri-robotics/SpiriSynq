@@ -77,15 +77,21 @@ export declare namespace wasm {
 // --- the object ---------------------------------------------------------------------------
 
 export interface Query {
+  /** The key the call arrived on, with its placeholders filled in. */
+  key: string;
   parameters: Map<string, string>;
   payload: Uint8Array | null;
+  /** How the payload was encoded; empty when there was none. */
+  encoding: string;
   attachment: Uint8Array | null;
 }
-export declare class Reply {
-  constructor(payload: Uint8Array, options?: { encoding?: string; attachment?: Uint8Array });
-  static encode(value: unknown): Reply;
-  readonly payload: Uint8Array<ArrayBuffer>;
-  readonly attachment: Uint8Array<ArrayBuffer> | null;
+/** One reply to a call: `payload` as it came, its `encoding` and `attachment`. A raw remote method
+ * yields them; an `afterCall` reads them. `Reply.encode(value)` and `reply.decode()` write and read
+ * a value the usual way. */
+export interface Reply {
+  readonly payload: Uint8Array;
+  readonly encoding: string;
+  readonly attachment: Uint8Array | null;
   decode(): unknown;
 }
 export interface Sample {
@@ -105,7 +111,14 @@ export interface Sample {
 }
 export interface CallBuilder<P extends FieldMap> {
   sendArgs(args: ArgsOut<P>): Promise<void>;
-  send(raw: { payload: Uint8Array; encoding?: string; attachment?: Uint8Array }): Promise<void>;
+  /** Send the call as this sample: its bytes, zenoh's selector parameters, its encoding and
+   * attachment. A key template takes the arguments it names from the call, not from here. */
+  send(raw: {
+    payload?: Uint8Array;
+    parameters?: string | Record<string, string>;
+    encoding?: string;
+    attachment?: Uint8Array;
+  }): Promise<void>;
 }
 
 /** `obj.synq`: everything about the object that isn't one of its fields. */
@@ -132,7 +145,9 @@ interface RemoteSpec<S, P extends FieldMap, R> {
   params?: P;
   key?: string;
   timeout?: number;
-  run: ((self: S, args: ArgsOut<P>, query: Query | null) => R | Promise<R>) | Wasm<(self: S, args: ArgsOut<P>) => R>;
+  // The code behind the method belongs to whoever owns the object: a type that only calls the
+  // method declares `beforeCall` and `afterCall` instead.
+  run?: ((self: S, args: ArgsOut<P>, query: Query | null) => R | Promise<R>) | Wasm<(self: S, args: ArgsOut<P>) => R>;
   beforeCall?(self: S, call: CallBuilder<P>, args: ArgsOut<P>): Promise<void>;
 }
 
@@ -187,11 +202,13 @@ export interface TypeBuilder<Fs extends FieldMap, M, Calls> extends AnyType {
         Iterable<ValueOf<F>> | AsyncIterable<ValueOf<F>>;
     },
   ): TypeBuilder<Fs, M, Calls & { [K in N]: Call<P, AsyncIterable<ValueOf<F>>> }>;
-  remoteRaw<N extends string, P extends FieldMap, F extends Describes>(
+  remoteRaw<N extends string, P extends FieldMap = {}, F extends Describes = Field<unknown>>(
     name: N,
     spec: {
       params?: P; key?: string; returns?: F;
-      run(self: Self<Fs, M>, query: Query, args: ArgsOut<P>): AsyncIterable<Reply>;
+      // The code behind the method belongs to whoever owns the object; a type that only calls it
+      // declares `beforeCall` and `afterCall` instead.
+      run?(self: Self<Fs, M>, query: Query, args: ArgsOut<P>): AsyncIterable<Reply>;
       beforeCall?(self: Self<Fs, M>, call: CallBuilder<P>, args: ArgsOut<P>): Promise<void>;
       afterCall?(self: Self<Fs, M>, replies: AsyncIterable<Reply>): AsyncIterable<ValueOf<F>>;
     },

@@ -183,6 +183,47 @@ impl Core {
         self.0.yaml_decode(payload).map_err(js)
     }
 
+    #[wasm_bindgen(js_name = yamlEncode)]
+    pub fn yaml_encode(&self, value: &str) -> Result<Vec<u8>, JsError> {
+        self.0.yaml_encode(value).map_err(js)
+    }
+
+    /// Call a method with a sample of the page's own: its `beforeCall`. The arguments are flat
+    /// because wasm-bindgen passes each one across on its own.
+    #[allow(clippy::too_many_arguments)]
+    #[wasm_bindgen(js_name = callRaw)]
+    pub fn call_raw(
+        &mut self,
+        object: u32,
+        method: &str,
+        key_args: &str,
+        payload: &[u8],
+        encoding: &str,
+        attachment: Option<Vec<u8>>,
+        options: &str,
+        now: f64,
+    ) -> Result<u32, JsError> {
+        self.0
+            .call_raw(
+                object, method, key_args, payload, encoding, attachment, options, now,
+            )
+            .map_err(js)
+    }
+
+    #[wasm_bindgen(js_name = replyRaw)]
+    pub fn reply_raw(
+        &mut self,
+        query: f64,
+        payload: &[u8],
+        encoding: &str,
+        attachment: Option<Vec<u8>>,
+        now: f64,
+    ) -> Result<(), JsError> {
+        self.0
+            .reply_raw(query, payload, encoding, attachment, now)
+            .map_err(js)
+    }
+
     pub fn field(&self, object: u32, path: &str) -> Result<String, JsError> {
         self.0.field(object, path).map_err(js)
     }

@@ -28,6 +28,12 @@ export interface RemoteDef {
   readonly timeout?: number;
   /** The owner's code; a type read from its schema has none. */
   readonly run?: Fn;
+  /** Bytes in, bytes out: `run` reads the query itself and answers with samples of its own. */
+  readonly raw?: boolean;
+  /** The caller sends the call itself, as arguments or as its own sample, once. */
+  readonly beforeCall?: Fn;
+  /** The caller turns the replies it got into the values this call yields. */
+  readonly afterCall?: Fn;
 }
 
 export interface Callback {
@@ -117,7 +123,6 @@ export class TypeDef {
 
   remote(name: string, spec: any, code?: unknown): TypeDef {
     if (code !== undefined || (spec.run !== undefined && typeof spec.run !== "function")) notYet("WASM code");
-    if (spec.beforeCall !== undefined || spec.afterCall !== undefined) notYet("`beforeCall` and `afterCall`");
     this.taken(name);
     const def: RemoteDef = {
       name,
@@ -127,12 +132,35 @@ export class TypeDef {
       key: spec.key,
       timeout: spec.timeout,
       run: spec.run,
+      beforeCall: spec.beforeCall,
+      afterCall: spec.afterCall,
     };
     return this.with({ remotes: { ...this.parts.remotes, [name]: def } });
   }
 
-  remoteRaw(_name: string, _spec: unknown): TypeDef {
-    return notYet("`remoteRaw`");
+  /** A remote method that carries its own bytes: `run` reads the query as it arrived and yields
+   * `Reply` objects, and an `afterCall` reads the replies the same way. `returns` is what callers
+   * get out of `afterCall`, not what the owner sends. */
+  remoteRaw(name: string, spec: any): TypeDef {
+    const code = [spec.run, spec.beforeCall, spec.afterCall].filter((f) => f !== undefined);
+    if (code.length === 0) {
+      throw new TypeError(`${this.name}.${name} needs \`run\`, \`beforeCall\` or \`afterCall\`: nobody answers it`);
+    }
+    if (code.some((f) => typeof f !== "function")) notYet("WASM code");
+    this.taken(name);
+    const def: RemoteDef = {
+      name,
+      params: spec.params ?? {},
+      returns: spec.returns ?? null,
+      stream: false,
+      key: spec.key,
+      timeout: spec.timeout,
+      run: spec.run,
+      raw: true,
+      beforeCall: spec.beforeCall,
+      afterCall: spec.afterCall,
+    };
+    return this.with({ remotes: { ...this.parts.remotes, [name]: def } });
   }
 
   /** Give a field its own code at each end of the trip: `beforeSend` gets the write and sends the
@@ -227,8 +255,9 @@ function remoteSchema(r: RemoteDef, builder: SchemaBuilder): Json {
     properties[name] = p;
   }
   entry.parameters = { type: "object", properties, required, additionalProperties: false };
-  // No `returns`: it returns nothing, as Python's `-> None` says.
-  entry.returns = r.returns === null ? { type: "null" } : builder.resolve(r.returns);
+  // No `returns`: it returns nothing, as Python's `-> None` says. A raw method answers with samples,
+  // so what a caller gets is whatever `afterCall` makes of them: no schema says that.
+  entry.returns = r.returns === null ? (r.raw ? {} : { type: "null" }) : builder.resolve(r.returns);
   if (r.stream) entry["x-generator"] = true;
   return entry;
 }
