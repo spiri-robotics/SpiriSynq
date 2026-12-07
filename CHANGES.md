@@ -368,6 +368,10 @@
 - **A placeholder left by a closed target is pinned in both bindings.** An object at a topic closes
   before any mirror reads it, so a link to that topic ends as a not-found placeholder naming the
   topic; a new owner then takes the topic, and rebinding fills the field with its state (#5862284).
+- **A placeholder whose topic is taken by another type is pinned in both bindings.** A target
+  closes, the link field holds a not-found placeholder, and another type then serves that topic:
+  nothing is refetched or reported on its own, the placeholder stays, and an explicit rebind raises
+  the wrong-type reason with both type ids (#93739d7).
 
 ### Internal
 - **The prose job reads files, not the pull request's diff.** It ran Vale through an action

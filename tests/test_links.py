@@ -320,3 +320,39 @@ def test_a_placeholder_left_by_a_closed_target_rebinds_to_a_new_owner(other):
     fresh.close()
     robot.close()
     mirror.close()
+
+
+def test_a_placeholder_whose_topic_is_taken_by_another_type_keeps_its_placeholder(other):
+    """A foreign type at a placeholder's topic changes nothing by itself; rebind names the refusal.
+
+    The target closed first, so the field holds an `ObjectNotFound`. When another type then
+    serves that topic, no fetch goes out on its own - what the guide calls "not retried on its
+    own" - so no bad-data record arrives and the placeholder stays (#93739d7). An explicit
+    `rebind()` gets the answer: a `TimeoutError` carrying both type ids, as #3686c5e pinned for
+    `from_topic`.
+    TypeScript behaves the same way, pinned in `ts/test/links.test.ts`.
+    """
+    dead = Camera("robot/cam5", synq_authoritive=True, exposure=0.5)
+    dead.close()
+    robot = Robot("robot/shelf5", synq_authoritive=True)
+    robot.camera = Link("host/robot/cam5")
+    mirror = Robot.from_topic("host/robot/shelf5", session=other)
+    wait_for(lambda: isinstance(mirror.camera, ObjectNotFound), 8.0)
+    bad: list[tuple[str, str]] = []
+    mirror.synq_signal_bad_data.connect(lambda path, reason: bad.append((path, reason)))
+
+    tripod = Tripod("robot/cam5", synq_authoritive=True, legs=4)
+    with pytest.raises(AssertionError):  # a new owner at that topic starts nothing: stays quiet
+        wait_for(lambda: len(bad) > 0, 1.0)
+
+    with pytest.raises(TimeoutError) as got:
+        mirror.camera.rebind(timeout=1.0)
+    why = str(got.value)
+    assert "wrong type" in why, why
+    assert "1a2b3c4d-0000-4000-8000-00000000000c" in why  # what serves the topic now
+    assert "1a2b3c4d-0000-4000-8000-000000000003" in why  # what the field asked for
+    assert isinstance(mirror.camera, ObjectNotFound), type(mirror.camera)
+
+    tripod.close()
+    robot.close()
+    mirror.close()
