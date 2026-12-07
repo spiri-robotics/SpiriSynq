@@ -235,3 +235,32 @@ def test_one_topic_linked_from_two_places_is_refused_in_both(other):
     tripod.close()
     robot.close()
     mirror.close()
+
+
+def test_two_entries_of_one_list_naming_one_topic_share_their_placeholder(other):
+    """Two links to one topic in one list: both slots get a placeholder, one rebind fills both.
+
+    A field is fetched once per topic it names, so the two entries share one mirror and then one
+    placeholder: `_synq_replace` swaps every occurrence of the value it is given (#cddf760). Nobody
+    serving that topic is not bad data, so no notice arrives (#388893e). This is what the guide
+    rests on when it says one list can hold two links to one topic.
+    """
+    robot = Robot("robot/shelf9", synq_authoritive=True)
+    mirror = Robot.from_topic("host/robot/shelf9", session=other)
+    bad: list[tuple[str, str]] = []
+    mirror.synq_signal_bad_data.connect(lambda path, reason: bad.append((path, reason)))
+
+    robot.spares = [Link("host/robot/gone"), Link("host/robot/gone")]
+    wait_for(lambda: len(mirror.spares) == 2 and isinstance(mirror.spares[0], ObjectNotFound))
+    wait_for(lambda: isinstance(mirror.spares[1], ObjectNotFound))
+    assert mirror.spares[0] is mirror.spares[1]  # one fetch per topic, so one placeholder for both
+
+    camera = Camera("robot/gone", synq_authoritive=True, exposure=0.2)
+    found = mirror.spares[0].rebind()
+    assert found.exposure == 0.2
+    wait_for(lambda: mirror.spares[1] is found and isinstance(mirror.spares[0], Camera))
+
+    assert bad == [], bad  # nobody served it, which is not bad incoming data
+    camera.close()
+    robot.close()
+    mirror.close()
