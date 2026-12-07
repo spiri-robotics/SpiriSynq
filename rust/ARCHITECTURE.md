@@ -492,7 +492,10 @@ The bindings:
 - Python: PyO3 + maturin, hand-written (the decorator/descriptor surface needs it).
 - Rust: the engine crates themselves, with a typed API over `spirisynq-zenoh`'s `Node`.
 - C/C++: a C ABI (cbindgen header) with a header-only C++ wrapper over it, as zenoh-cpp does.
-- TypeScript: in the browser, with TypeScript typings over the wasm32 build. Node isn't a target.
+- TypeScript: in the browser, with TypeScript typings over the wasm32 build. A page is what the
+  package ships for. Node runs the same module too: the package's `spirisynq` command line and the
+  package's own tests are Node programs, and Node reads the engine file out of the package instead
+  of fetching it (`ts/src/core.ts`).
   The browser runs the same Rust core, compiled to wasm32, and speaks **real zenoh
   over a WebSocket**, decoded by a Rust zenoh implementation in the browser (decided 2026-11-11).
   No zenoh-ts, no remote-api plugin: SourceInfo, liveliness and the rest are ordinary zenoh.
@@ -526,6 +529,29 @@ The bindings:
     can't read one type and take another; code narrows before reading the target's fields.
   - Bytes are `Uint8Array<ArrayBuffer>`, which DOM APIs such as `Blob` take, since TypeScript
     5.7 made `Uint8Array` generic.
+- What the binding covers, measured 2026-12-07 (`npm test` in `ts`, inside `nix develop .#rust`:
+  106 cases, all pass; most drive a real Python peer through `synq zenoh serve` over the shipped
+  engine): types declared with the builder or read back from an exported schema; every field kind and
+  setting (`x-priority`, `x-reliable`, `x-ignore-incoming`, `x-lazy`, on-demand, `skipSync`,
+  `skipRehydrate`); field hooks on a type and on a struct's fields (#f7c8334); ordinary remote
+  methods, raw ones, and caller hooks (#bd6c91c); links that follow, hold an `ObjectNotFound`
+  placeholder while it fetches the target, and rebind (#b1d5df2); signals, liveliness, discovery by
+  type id, untyped mirrors, `await using`, and generated modules from `synq schema export`. What
+  isn't built: code in WebAssembly, which is a page's `wasm.js` methods, properties and hooks
+  (#122caba, and #5a5ebef for code that owns); following keys (`subscribeKey`, #968158a); `.pipe()`
+  chaining (#1731ec9); per-field refresh (#95e053e). A declaration that asks for code this version
+  doesn't have fails at once, with a `TypeError` naming what is missing, rather than building a type
+  that would answer nothing.
+- The page boundary is the wasm-bindgen class `Core` (`rust/spirisynq-web/src/js.rs`). Bytes cross it
+  through `receive`, `tick`, `nextDeadline` and `pollOutput`. Everything else is a named call:
+  `addType`, `createOwner`, `createMirror`, `closeObject`, `setField`, `setFieldLocal`, `sendRaw`,
+  `sendValue`, `call`, `callRaw`, `reply`, `replyRaw`, `finish`, `replyError`, `subscribe`,
+  `unsubscribe`, `rehydrate`, `field`, `alive`, `hasListeners`, `discover`, `fetchSchema`,
+  `yamlDecode` and `yamlEncode`. Notices come back one at a time from `pollNotice` as JSON keyed by
+  `kind`: `incoming`, `badData`, `rehydrated`, `alive`, `listeners`, `call`, `reply` (whose `error`
+  carries the kind Python raises), `ended`, `discovered` and `schema`. A page never reads YAML or
+  zenoh frames itself: raw payloads go through `yamlDecode` and `yamlEncode`, which are the core's
+  own YAML.
 - One declaration per type (2026-11-18): a type is declared once, in one language, and that
   declaration is its only source of truth. Once it leaves the declaring code, its JSON Schema is
   its definition: nothing redeclares a type by hand. Sharing happens at build time, with no

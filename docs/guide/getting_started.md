@@ -23,9 +23,16 @@ extension, in wheels for the common platforms.
 npm install spirisynq
 ```
 
-SpiriSynq for TypeScript runs in the browser. The package ships the Rust core compiled to
-WebAssembly, and an ES module with its types; any bundler that handles WebAssembly imports, such
-as Vite, can bundle it. Node isn't supported.
+SpiriSynq for TypeScript runs in a browser page. The package ships the Rust core compiled to
+WebAssembly (`dist/pkg/`), an ES module with its types (`dist/src/`) and the `spirisynq` command
+line, which runs on Node (see [Schemas and code generation](../cli.md#schemas-and-code-generation)).
+npm has no package under that name yet (checked 2026-12-07). Until it does, build the package in
+this repository (`make ts-build`, then `npm pack` in `ts/`) and install the tarball.
+
+A bundler that handles WebAssembly imports, such as Vite, bundles the engine for you. Otherwise the
+engine is one file, `dist/pkg/spirisynq_web_bg.wasm`, beside its glue `dist/pkg/spirisynq_web.js`:
+serve both from your own origin, and name the engine if the page can't fetch it next to the glue.
+The same module runs on Node too, which reads that file out of the package.
 
 A browser can't find peers or listen for connections itself. It connects over a WebSocket to a
 native peer that listens for it, and reaches the rest of the network through that peer. Any
@@ -43,7 +50,8 @@ await synq.open({ connect: "ws/robot1.local:10000", baseTopic: "dashboard" });
 
 `connect` is the peer's endpoint, or a list of them. `baseTopic` is this page's base topic:
 a browser has no hostname of its own (see [Topics](objects.md#topics)). The session is the
-default for everything else on the page.
+default for everything else on the page. `wasm` names where the engine comes from: a path, a URL or
+the bytes of it. Leave it out when the engine sits next to the glue.
 :::
 ::::
 

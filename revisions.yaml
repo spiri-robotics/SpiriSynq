@@ -87,3 +87,11 @@ revisions:
       overview, protocol and objects pages say so.
     author: Spiri Robotics
     draft: true
+  - revision: "0.11"
+    date: 2026-12-07
+    summary: >-
+      The TypeScript pages say what this version does: what the package holds, where its WebAssembly
+      sits, `synq.open`'s `wasm` option for a page that can't fetch the engine next to its glue, that
+      Node runs the package too, and that a pending call has no `pipe` member.
+    author: Spiri Robotics
+    draft: true

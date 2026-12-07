@@ -292,7 +292,15 @@ type SchemaArgs<P, D, L> = P extends { readonly properties: infer Props; readonl
 export declare namespace synq {
   function type(name: string, options: { id: string }): TypeBuilder<{}, {}, {}>;
   function struct(name: string, options: { id: string }): StructType<{}, {}>;
-  function open(options: { connect: string | string[]; baseTopic?: string; callTimeout?: number }): Promise<void>;
+  /** Open the session. `connect` takes `ws/host:port`, a `ws://` URL, or a list to try in turn.
+   * `wasm` says where the engine comes from when the page can't fetch it next to its glue: a
+   * path, a URL, or the bytes of it. */
+  function open(options: {
+    connect: string | string[];
+    baseTopic?: string;
+    callTimeout?: number;
+    wasm?: BufferSource | URL | string;
+  }): Promise<void>;
   function session(): {
     listTopics(options?: { type?: AnyType | string; prefix?: string; timeout?: number }):
       AsyncIterable<{ topic: string; type: string; owner: string }>;

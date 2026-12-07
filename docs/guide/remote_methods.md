@@ -878,8 +878,10 @@ A raw remote method is added with `.remoteRaw`, which takes the same options as 
 :::{admonition} Not in 1.0.0rc1
 :class: warning
 
-Chaining isn't in 1.0.0rc1: in Python, `.pipe()` raises `NotImplementedError`. Call the method,
-then call the methods of the object it returns. This section describes chaining as it will be.
+Chaining isn't in 1.0.0rc1. In Python, `.pipe()` raises `NotImplementedError`. In TypeScript a
+pending call has no `pipe` member, so this section's TypeScript examples don't compile. Call the
+method, wait for its result, then call the methods of the object it returns. This section describes
+chaining as it will be.
 :::
 
 A remote method can return a syncable object:

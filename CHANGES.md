@@ -217,6 +217,12 @@
   `ts/pkg` (544 KB) for the browser, without the generator, and `ts/pkg-gen` (612 KB) with it, which
   is what the command line runs. The generator is the Cargo feature `gen`, on by default and off for
   the browser build.
+- **The TypeScript pages say what this version does.** The getting-started page names what the
+  package holds and where its WebAssembly sits, and documents `synq.open`'s `wasm` option for a page
+  that can't fetch the engine next to its glue; Node runs the package too, which is where its own
+  command line and tests run. The chaining section says what a TypeScript pending call does today: it
+  has no `pipe` member. `rust/ARCHITECTURE.md` records what the binding covers, what it leaves out and
+  which ticket owns each gap, and names the calls and notices at the page boundary.
 ### Tests
 
 - **The pty tests wait for the shell, not the clock.** `type_into` read for a fixed 1.5 seconds
