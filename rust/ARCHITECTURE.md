@@ -662,7 +662,7 @@ YAML (encoding `application/yaml`); everything else passes through to the bindin
 | --- | --- | --- |
 | `<field>`, `<field>/<sub-field>`… | owner and mirrors | puts of field values |
 | `@<method key>` | owner's queryable | remote calls |
-| `sr_rehydrate` | owner's queryable | full state; with `field=<key>`, one on-demand field's last value |
+| `sr_rehydrate` | owner's queryable | full state; `type=<$id>` says what the fetcher wants, and an owner of another type answers `wrong type` instead of values; with `field=<key>`, one on-demand field's last value |
 | `sr_metadata`, `sr_metadata/<type>` | owner's queryable | `{topic, owner: <zid>, type: <$id>, bases: [<$id>…]}` |
 | `sr_object_schema`, `sr_type_schema/<type>` | owner's queryable | the type's schema |
 | `sr_alive/<zid>` | owner's liveliness token | the owner is alive, in that session |

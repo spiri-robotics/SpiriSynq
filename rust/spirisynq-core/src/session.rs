@@ -561,7 +561,10 @@ impl Session {
 
     fn start_rehydrate(&mut self, object: ObjectId) {
         let key = wire::key(&self.objects[&object].topic, REHYDRATE);
-        let request = self.send_get(key, String::new(), None, true, None, || {
+        // The mirror says what type it wants, so an owner of another type answers with an error
+        // rather than values that would fill fields its type doesn't have.
+        let asked = wire::rehydrate_parameters(self.objects[&object].schema.id().as_str());
+        let request = self.send_get(key, asked, None, true, None, || {
             RequestKind::Rehydrate(object)
         });
         let obj = self
@@ -1402,6 +1405,20 @@ impl Session {
                 let topic = obj.topic.clone();
                 let mut replies = Vec::new();
                 let one = wire::field_parameter(&parameters);
+                if let Some(asked) = wire::type_parameter(&parameters) {
+                    let wrong = !wire::serves(obj.schema.id(), obj.schema.bases(), &asked);
+                    let message = wrong.then(|| {
+                        format!(
+                            "{} serves {}, not {asked}",
+                            topic,
+                            wire::served_ids(obj.schema.id(), obj.schema.bases())
+                        )
+                    });
+                    if let Some(message) = message {
+                        self.end_with_error(query, "wrong type", &message);
+                        return;
+                    }
+                }
                 if let Some(path) = &one {
                     // An on-demand field's last value, for a mirror that just subscribed to it.
                     let sample = obj.stream_sample(path);
@@ -1549,6 +1566,16 @@ impl Session {
                     RequestKind::Schema => Notice::Schema {
                         request,
                         result: Err(error),
+                    },
+                    // A fetch refused because the owner is another type: that is bad data, not a
+                    // field that failed to arrive.
+                    RequestKind::Rehydrate(object) => Notice::BadData {
+                        object,
+                        path: String::new(),
+                        reason: match &error {
+                            ReplyError::Remote { kind, message } => format!("{kind}: {message}"),
+                            ReplyError::Undecodable(why) => why.clone(),
+                        },
                     },
                     _ => return,
                 };

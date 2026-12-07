@@ -195,10 +195,11 @@ test("a link to another type is followed as any other link", async () => {
   // A Python copy of the same object, which follows its links.
   await ask({ op: "mirror", type: "Yard", name: "wt", topic: "py/yard" });
 
-  // `device` should hold a Battery and now points at a Twin. Neither copy checks the target's type
-  // id against the field's: the link resolves to an object of its own, and a field the target
-  // doesn't have takes its default. The guide says this is bad incoming data; making it so needs a
-  // check in the core, which #388893e holds.
+  // `device` should hold a Battery and now points at a Twin. A state fetch names the type it wants,
+  // so the owner of `py/tw` refuses it (see `Route::Rehydrate`): nothing is applied, and each copy
+  // keeps a mirror with its defaults. Nothing reaches either copy's bad-data handler: the notice
+  // lands on the mirror that failed, which nobody holds. #388893e holds reporting it where the link
+  // sits.
   await ask({ op: "set", name: "y", field: "device", value: { link: "py/tw" } });
   await until(() => (mirror as any).device?.voltage === 12.5, 8000);
   assert.deepEqual(bad, [], "nothing is reported as bad data");

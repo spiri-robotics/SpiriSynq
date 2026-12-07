@@ -160,6 +160,33 @@ pub(crate) fn field_parameters(path: &str) -> String {
     format!("field={path}")
 }
 
+/// The selector parameters that tell an owner what type the fetcher wants its state for. An owner
+/// of another type answers with an error instead of its values.
+pub(crate) fn rehydrate_parameters(id: &str) -> String {
+    format!("type={id}")
+}
+
+/// The type a state fetch asks for, if it asks for one.
+pub(crate) fn type_parameter(parameters: &str) -> Option<String> {
+    let mut found = parameters
+        .split(';')
+        .filter_map(|p| p.strip_prefix("type="));
+    found.next().map(str::to_owned)
+}
+
+/// Whether this owner answers what was asked for: it is that type, or derives from it.
+pub(crate) fn serves(id: &TypeId, bases: &[TypeId], asked: &str) -> bool {
+    id.as_str() == asked || bases.iter().any(|b| b.as_str() == asked)
+}
+
+/// The types an owner serves, as one string for a message that names them.
+pub(crate) fn served_ids(id: &TypeId, bases: &[TypeId]) -> String {
+    std::iter::once(id.as_str())
+        .chain(bases.iter().map(|b| b.as_str()))
+        .collect::<Vec<_>>()
+        .join(" or ")
+}
+
 /// The one field a state fetch asks for, if it asks for one.
 pub(crate) fn field_parameter(parameters: &str) -> Option<String> {
     let mut found = parameters

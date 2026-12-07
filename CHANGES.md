@@ -223,6 +223,10 @@
   command line and tests run. The chaining section says what a TypeScript pending call does today: it
   has no `pipe` member. `rust/ARCHITECTURE.md` records what the binding covers, what it leaves out and
   which ticket owns each gap, and names the calls and notices at the page boundary.
+- **A state fetch says what type it wants.** A mirror's full-state fetch carries the `$id` it was
+  opened for. An owner of another type answers `wrong type`, naming both ids, instead of its values:
+  a link to an object of the wrong type no longer fills a mirror with fields that object doesn't have.
+  Nothing reaches a bad-data handler yet; #388893e holds reporting it at the field the link sits in.
 ### Tests
 
 - **The pty tests wait for the shell, not the clock.** `type_into` read for a fixed 1.5 seconds

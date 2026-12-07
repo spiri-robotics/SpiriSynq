@@ -51,7 +51,7 @@ fn full_state_is_one_reply_per_field() {
     assert_eq!(
         without_done(net.trace()),
         [
-            "1 get robot/battery/sr_rehydrate?",
+            "1 get robot/battery/sr_rehydrate?type=urn:pypi:spiri-robot:1.0:spirirobot.Battery",
             "0 reply robot/battery/voltage application/yaml 12.5",
             "0 reply robot/battery/gps application/yaml !Gps\\nfix:\\n  quality: 1",
             "0 reply robot/battery/camera x-link <1 bytes>",
@@ -289,6 +289,12 @@ fn odd_replies() {
         notices(&mut s),
         [
             incoming(mirror, "voltage", "1.0", Origin::Rehydrate),
+            // A fetch the owner refused is bad data about the object, with no field to name.
+            Notice::BadData {
+                object: mirror,
+                path: String::new(),
+                reason: "RpcError: oops".into()
+            },
             Notice::Rehydrated {
                 object: mirror,
                 complete: false
@@ -464,4 +470,77 @@ fn a_token_during_a_fetch_that_fails_fetches_again() {
         complete,
     };
     assert_eq!(ended, [rehydrated(false), rehydrated(true)]);
+}
+
+/// A type of Battery's own, at a topic an owner of another type serves.
+const CAPACITOR: &str = r##"
+$schema: https://json-schema.org/draft/2020-12/schema
+x-spirisynq-schema: 3
+$id: urn:pypi:spiri-robot:1.0:spirirobot.Capacitor
+properties:
+  farads: {type: number}
+"##;
+
+/// The type Battery declares in `x-bases`: a mirror of it asks for something Battery is.
+const CELL: &str = r##"
+$schema: https://json-schema.org/draft/2020-12/schema
+x-spirisynq-schema: 3
+$id: urn:uuid:6f1c2a9e-4b7d-4e2a-9c1f-3d8b5e0a7c42:7
+properties:
+  voltage: {type: number}
+"##;
+
+#[test]
+fn a_wrong_type_serving_the_topic_is_bad_data() {
+    let (mut net, _owner) = with_owner(ObjectOptions::default());
+    net.add_session();
+    let mirror = net
+        .session(1)
+        .create_mirror(
+            "robot/battery",
+            schema_from(CAPACITOR),
+            ObjectOptions::default(),
+        )
+        .unwrap();
+    net.run();
+    let got = notices(net.session(1));
+    let bad = Notice::BadData {
+        object: mirror,
+        path: String::new(),
+        reason: "wrong type: robot/battery serves \
+                 urn:pypi:spiri-robot:1.0:spirirobot.Battery or \
+                 urn:uuid:6f1c2a9e-4b7d-4e2a-9c1f-3d8b5e0a7c42:7, not \
+                 urn:pypi:spiri-robot:1.0:spirirobot.Capacitor"
+            .into(),
+    };
+    // Nothing of the wrong type arrives, and the fetch ends short: no field was ever applied.
+    assert!(got.contains(&bad), "{got:?}");
+    assert!(
+        !got.iter()
+            .any(|n| matches!(n, Notice::Incoming { .. } | Notice::Rehydrated { complete: true, .. })),
+        "{got:?}"
+    );
+}
+
+#[test]
+fn a_base_type_of_the_owner_is_not_bad_data() {
+    let (mut net, _owner) = with_owner(ObjectOptions::default());
+    net.add_session();
+    let mirror = net
+        .session(1)
+        .create_mirror("robot/battery", schema_from(CELL), ObjectOptions::default())
+        .unwrap();
+    net.run();
+    let got = notices(net.session(1));
+    assert!(
+        !got.iter().any(|n| matches!(n, Notice::BadData { .. })),
+        "{got:?}"
+    );
+    assert!(
+        got.contains(&Notice::Rehydrated {
+            object: mirror,
+            complete: true
+        }),
+        "{got:?}"
+    );
 }
