@@ -95,3 +95,11 @@ revisions:
       Node runs the package too, and that a pending call has no `pipe` member.
     author: Spiri Robotics
     draft: true
+  - revision: "0.12"
+    date: 2026-12-07
+    summary: >-
+      The state fetch names the type it wants (`sr_rehydrate?type=<$id>`), and an owner of another
+      type answers `wrong type` with no field values, so a mirror does not fill its fields from a
+      foreign object. The protocol page says so on both sides of its checklist.
+    author: Spiri Robotics
+    draft: true

@@ -240,6 +240,10 @@
   opened for. An owner of another type answers `wrong type`, naming both ids, instead of its values:
   a link to an object of the wrong type no longer fills a mirror with fields that object doesn't have.
   Nothing reaches a bad-data handler yet; #388893e holds reporting it at the field the link sits in.
+- **The protocol page names the type a state fetch asks for.** `sr_rehydrate` carries
+  `type=<the $id wanted>`, and an owner of another type answers `wrong type` with no field
+  values: a binding written from the page now knows to check (#ae626c9; the behaviour landed in
+  6166ff6).
 
 ### Tests
 

@@ -50,7 +50,7 @@ Under the topic:
 | `<field>`, `<field>/<sub-field>`… | owner and mirrors | puts of field values |
 | `@<field>` | owner | puts of an on-demand field |
 | `@<method key>` | owner's queryable | remote calls |
-| `sr_rehydrate` | owner's queryable | the object's full state |
+| `sr_rehydrate`, with `?type=<the $id>` | owner's queryable | the object's full state of one type |
 | `sr_metadata`, `sr_metadata/<type>` | owner's queryable | the object's address, owner and types |
 | `sr_object_schema`, `sr_type_schema/<type>` | owner's queryable | the type's schema |
 | `sr_code/<hex>` | owner's queryable, if the type has WASM code | code, by SHA-256 |
@@ -183,6 +183,20 @@ GET myhost/probe/sr_rehydrate
   that key.
 - With the selector parameter `field=<key>` (`sr_rehydrate?field=@frame`), the owner answers with
   that one on-demand field's last value instead.
+- The request names the type it wants, as a selector parameter: `type=<the $id>`, version included.
+  An owner answers only when that id is its own `$id` or sits in its `x-bases`. Another type at the
+  same topic refuses the fetch and sends no field values, so a mirror never fills its fields from a
+  foreign object:
+
+```
+GET myhost/probe/sr_rehydrate?type=urn:uuid:6f1c2a9e-4b7d-4e2a-9c1f-3d8b5e0a7c42:1
+  error reply  application/yaml  {type: wrong type, message: myhost/probe serves urn:uuid:1d4e7b28-9c6a-4f3b-8e5d-2a9c7b6f4d13:2, not urn:uuid:6f1c2a9e-4b7d-4e2a-9c1f-3d8b5e0a7c42:1}
+```
+
+  The message names what serves the topic and what was asked for. Bases come first: an owner that
+  declares `x-bases` answers a request for any of them, and its list joins with ` or `. A request
+  with no `type=` is answered as it always was, so an older binding still gets the state, and a
+  mirror built from the wrong schema reads values that don't fit.
 
 ## Liveliness
 
@@ -380,12 +394,17 @@ An owner of an object at `T`:
 - [ ] Declare the liveliness token `T/sr_alive/<zid>`.
 - [ ] Answer `T/sr_rehydrate`, `T/sr_metadata` and `T/sr_object_schema`, and the `<type>` mounts
   for the type and each base.
+- [ ] Answer a state fetch that names a type (`sr_rehydrate?type=<id>`) only when `<id>` is the
+  type's `$id` or one of its `x-bases`. Otherwise answer with a `wrong type` error reply, and send
+  no field values.
 - [ ] Answer each remote method on its key; end each successful answer with a done reply.
 - [ ] If the type has code over 16 KiB, answer `T/sr_code/<hex>`.
 
 A mirror of an object at `T`:
 
-- [ ] Subscribe to its field keys and to `T/sr_alive/*`, **then** query `T/sr_rehydrate`.
+- [ ] Subscribe to its field keys and to `T/sr_alive/*`, **then** query
+  `T/sr_rehydrate?type=<the $id it wants>`. Treat a refused fetch as bad data about the
+  object, and keep any link that led there as a placeholder.
 - [ ] Apply puts from every process, in arrival order; for a field that ignores incoming
   writes, only those from the owner's session.
 - [ ] To write a field, put on its key; to call a method, query its key with consolidation off.
