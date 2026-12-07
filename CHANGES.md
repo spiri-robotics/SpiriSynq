@@ -176,6 +176,9 @@
 - **A refused state fetch reads as a sentence in the log.** The notice for it carries no path, so
   the warning printed `dropped a value for :`. It now says the object's state was dropped. What
   `synq_signal_bad_data` receives is unchanged: `(path, reason)` with an empty path (#f8ca0f7).
+- **A refused state fetch says so in Python.** `Cls.from_topic` used to raise `nobody served <topic>`
+  whether the owner ignored the request or refused it as the wrong type; it now names the owner's
+  reason when there is one, as TypeScript already does (#3686c5e).
 
 ### Improvements
 

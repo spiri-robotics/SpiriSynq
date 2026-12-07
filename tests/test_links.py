@@ -1,5 +1,7 @@
 """Links: fields holding other syncable objects, and mirrors following them."""
 
+import asyncio
+import threading
 from dataclasses import dataclass, field
 
 import pytest
@@ -59,6 +61,52 @@ class Tripod(SyncableObject):
 
     synq_type_id = "1a2b3c4d-0000-4000-8000-00000000000c:1"
     legs: int = 3
+
+
+def test_a_refused_state_fetch_says_why_it_was(other):
+    tripod = Tripod("robot/tripod", synq_authoritive=True, legs=4)
+    with pytest.raises(TimeoutError) as got:
+        Camera.from_topic("host/robot/tripod", session=other, timeout=1.0)
+    why = str(got.value)
+    assert "wrong type" in why, why
+    assert "1a2b3c4d-0000-4000-8000-00000000000c" in why  # what serves the topic
+    assert "1a2b3c4d-0000-4000-8000-000000000003" in why  # what was asked for
+    with pytest.raises(TimeoutError) as got:
+        Camera.from_topic("host/robot/gone", session=other, timeout=0.3)
+    assert "nobody served host/robot/gone in time" in str(got.value)
+
+    # A mirror nobody opened through a link keeps its own defaults: the short fetch ends with the
+    # reason recorded, and no placeholder is placed for a field that never held the link.
+    loose = Camera.from_topic("host/robot/tripod", session=other, wait=False)
+    wait_for(lambda: loose._synq_refused is not None)
+    assert loose.exposure == 0.01  # the Camera default, not anything of the Tripod
+    loose.close()
+    tripod.close()
+
+
+@pytest.fixture
+def loop():
+    """An event loop on a thread of its own, as tests/test_delivery.py runs one."""
+    loop = asyncio.new_event_loop()
+    thread = threading.Thread(target=loop.run_forever, name="loop", daemon=True)
+    thread.start()
+    yield loop
+    loop.call_soon_threadsafe(loop.stop)
+    thread.join()
+
+
+def test_the_async_form_reports_the_refusal_too(other, open_session, loop):
+    tripod = Tripod("robot/tripod", synq_authoritive=True, legs=4)
+    s = open_session("looped", loop=loop)
+
+    async def main():
+        with pytest.raises(TimeoutError) as got:
+            await Camera.from_topic.as_async("host/robot/tripod", session=s, timeout=1.0)
+        return str(got.value)
+
+    why = asyncio.run(main())
+    assert "wrong type" in why, why
+    tripod.close()
 
 
 def test_a_link_to_another_type_is_refused_and_reported(other):

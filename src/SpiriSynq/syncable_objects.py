@@ -422,8 +422,10 @@ class SyncableObject:
         session = session or current_session.get()
         obj = cls._synq_mirror(topic, session, follow_links)
         if wait and not session.wait(obj, obj._synq_ready, timeout or session.call_timeout):
+            # An owner that refused the state said why: say which failure this was (#388893e).
+            why = obj._synq_refused
             obj.close()
-            raise TimeoutError(f"nobody served {topic} in time")
+            raise TimeoutError(f"{topic}: {why}" if why else f"nobody served {topic} in time")
         return obj
 
     @from_topic.async_form
@@ -439,8 +441,9 @@ class SyncableObject:
         session = session or current_session.get()
         obj = cls._synq_mirror(topic, session, follow_links)
         if wait and not await _await_ready(obj, timeout):
+            why = obj._synq_refused
             obj.close()
-            raise TimeoutError(f"nobody served {topic} in time")
+            raise TimeoutError(f"{topic}: {why}" if why else f"nobody served {topic} in time")
         return obj
 
     @classmethod
@@ -743,12 +746,10 @@ class SyncableObject:
         if complete:
             self._synq_ready.set()
             return
+        # A link's mirror that nobody answers goes to a placeholder on its parent. A fetch the
+        # owner refused ends short while it stays alive, so being there is no answer (#388893e).
         linked = self._synq_linked_from
-        if linked is None:
-            return
-        # A fetch the owner refused ends short while it stays alive, so an owner being there is no
-        # answer: the field goes to a placeholder either way (#388893e).
-        if self.synq_alive and self._synq_refused is None:
+        if linked is None or (self.synq_alive and self._synq_refused is None):
             return
         parent = linked[0]()
         if parent is not None:
