@@ -70,16 +70,6 @@ revisions:
       each other together, and the links `synq.fromSchema` takes.
     author: Spiri Robotics
     draft: true
-  - revision: "0.8"
-    date: 2026-12-01
-    summary: >-
-      Says which features SpiriSynq provides, which Zenoh and its routers provide, and where each
-      has its own version, and explains the design of WASM code. Specifies following keys
-      (`subscribe_key`), subscriptions held by an object and read by its WASM code, open
-      callbacks, and callbacks that read the object rather than being given the value. Explains
-      why a pose is composed by its owner, compared with ROS 2's tf.
-    author: Spiri Robotics
-    draft: true
   - revision: "0.9"
     date: 2026-12-01
     summary: >-
@@ -94,6 +84,44 @@ revisions:
       Every process applies every field write in arrival order; the authoritative object answers
       queries and holds the liveliness token, but is no longer a referee for writes. `x-ignore-incoming`
       keeps the other processes' writes off one field on owners and mirrors alike. The design,
-      overview, protocol, objects and liveliness pages say so.
+      overview, protocol and objects pages say so.
+    author: Spiri Robotics
+    draft: true
+  - revision: "0.11"
+    date: 2026-12-07
+    summary: >-
+      The TypeScript pages say what this version does: what the package holds, where its WebAssembly
+      sits, `synq.open`'s `wasm` option for a page that can't fetch the engine next to its glue, that
+      Node runs the package too, and that a pending call has no `pipe` member.
+    author: Spiri Robotics
+    draft: true
+  - revision: "0.12"
+    date: 2026-12-07
+    summary: >-
+      The state fetch names the type it wants (`sr_rehydrate?type=<$id>`), and an owner of another
+      type answers `wrong type` with no field values, so a mirror does not fill its fields from a
+      foreign object. The protocol page says so on both sides of its checklist.
+    author: Spiri Robotics
+    draft: true
+  - revision: "0.13"
+    date: 2026-12-07
+    summary: >-
+      Says what a link to the wrong type leaves behind: the owner refuses the state fetch, the
+      bad-data notice arrives on the object holding the link at the field's path, and the field
+      holds a not-found placeholder.
+    author: Spiri Robotics
+    draft: true
+  - revision: "0.14"
+    date: 2026-12-07
+    summary: >-
+      Says what happens when two fields name one link topic: the state is fetched once, and each place
+      that holds such a link gets its own placeholder and its own bad-data notice.
+    author: Spiri Robotics
+    draft: true
+  - revision: "0.15"
+    date: 2026-12-07
+    summary: >-
+      Says that a followed link keeps its mirror when the target goes away: the values stay, the copy
+      reports nobody answers for that object, and nothing fetches the state again by itself.
     author: Spiri Robotics
     draft: true
