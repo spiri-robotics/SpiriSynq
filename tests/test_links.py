@@ -52,6 +52,40 @@ def test_a_mirror_follows_links(other):
     second.close()
 
 
+@dataclass
+class Tripod(SyncableObject):
+    """Another type entirely: it serves a topic a `Camera` link points at."""
+
+    synq_type_id = "1a2b3c4d-0000-4000-8000-00000000000c:1"
+    legs: int = 3
+
+
+def test_a_link_to_another_type_is_refused_and_reported(other):
+    robot = Robot("robot", synq_authoritive=True)
+    tripod = Tripod("robot/tripod", synq_authoritive=True, legs=4)
+    mirror = Robot.from_topic("host/robot", session=other)
+    bad: list[tuple[str, str]] = []
+    mirror.synq_signal_bad_data.connect(lambda path, reason: bad.append((path, reason)))
+
+    # `camera` names a Camera and now points at a Tripod. The state fetch says what type it wants,
+    # so the owner of that topic refuses it: nothing of the Tripod is applied, the field holds a
+    # placeholder, and the reason arrives as bad data on the field the link sits in (#388893e).
+    robot.camera = Link("host/robot/tripod")
+    wait_for(lambda: isinstance(mirror.camera, ObjectNotFound))
+    assert mirror.camera.topic == "host/robot/tripod"
+    wait_for(lambda: len(bad) > 0)
+    path, reason = bad[0]
+    assert path == "camera"
+    assert "wrong type" in reason
+    assert "1a2b3c4d-0000-4000-8000-00000000000c" in reason  # what serves the topic
+    assert "1a2b3c4d-0000-4000-8000-000000000003" in reason  # what was asked for
+    with pytest.raises(TimeoutError):
+        mirror.camera.rebind(timeout=0.5)
+
+    tripod.close()
+    robot.close()
+
+
 def test_links_can_be_left_unfollowed(other):
     robot = Robot("robot", synq_authoritive=True)
     camera = Camera("robot/camera", synq_authoritive=True, exposure=0.3)

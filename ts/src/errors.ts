@@ -12,7 +12,11 @@ export class RpcError extends Error {
 
 /** A remote call, or a wait for an object, that ran out of time. */
 export class TimeoutError extends Error {
-  constructor(message: string) {
+  constructor(
+    message: string,
+    /** Why the owner refused what was asked for, when it refused: a plain timeout has nothing. */
+    readonly refused?: string,
+  ) {
     super(message);
     this.name = "TimeoutError";
   }

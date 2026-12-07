@@ -121,6 +121,12 @@
   another type is followed like any other, in both languages: #388893e holds the check the guide asks
   for. `ts/test/links.test.ts` checks every case against Python on types both copies declare.
 
+- **Bad data about a refused link reaches the object that holds it.** The core already refuses a
+  state fetch of another type; now the copy that followed the link passes the owner's reason to
+  `synq_signal_bad_data` / `onBadData`, at the path of the field the link sits in, and that field
+  holds a placeholder you can `rebind()`. A target that simply never answered is not bad data: it
+  stays a placeholder, and nothing is reported.
+
 ### Fixes
 
 - **A generated TypeScript module imports its neighbours by a path Node can read.**
@@ -308,6 +314,10 @@
 - **One line for zenoh's `_anyke` marker.** A get that accepts replies on any key now writes the
   marker by suffix, since every such get the core sends names the type it wants. The branch for a bare
   marker was unreachable and left one line uncovered in `make rust-test`.
+- **A link to the wrong type is pinned in both languages.** Python: mirroring a `Robot` whose
+  `camera` link points at a `Tripod` gives an `ObjectNotFound` in the field and one bad-data record
+  at `camera`, naming both type ids. TypeScript: the same for a `Yard` pointed at a `Twin`.
+
 ### Internal
 - **The prose job reads files, not the pull request's diff.** It ran Vale through an action
   whose annotations come from reviewdog, which fetches the diff to decide what to report; the

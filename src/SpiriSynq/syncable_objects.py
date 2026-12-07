@@ -376,6 +376,8 @@ class SyncableObject:
         self._synq_ready = threading.Event()
         self._synq_links: dict[str, SyncableObject] = {}
         self._synq_linked_from: tuple[weakref.ref, str] | None = None
+        # Why a state fetch was refused about this object: set by a `BadData` notice with no path.
+        self._synq_refused: str | None = None
         node = session.node
         if self.synq_authoritive:
             methods, _ = cls._synq_member_map()
@@ -633,6 +635,9 @@ class SyncableObject:
         if isinstance(notice, _core.Incoming):
             self._synq_incoming(notice)
         elif isinstance(notice, _core.BadData):
+            if not notice.path:
+                # About the object itself, not a field: its state was refused (see `sr_rehydrate`).
+                self._synq_refused = notice.reason
             self._synq_bad(notice.path, notice.reason)
         elif isinstance(notice, _core.Rehydrated):
             self._synq_rehydrated(notice.complete)
@@ -736,7 +741,11 @@ class SyncableObject:
             self._synq_ready.set()
             return
         linked = self._synq_linked_from
-        if linked is None or self.synq_alive:
+        if linked is None:
+            return
+        # A fetch the owner refused ends short while it stays alive, so an owner being there is no
+        # answer: the field goes to a placeholder either way (#388893e).
+        if self.synq_alive and self._synq_refused is None:
             return
         parent = linked[0]()
         if parent is not None:
@@ -787,6 +796,10 @@ class SyncableObject:
 
         object.__setattr__(placeholder, "_rebind", rebind)
         self._synq_replace(path, mirror, placeholder)
+        # An owner that refused the state says why: report it on the field that holds the link,
+        # where a listener can see it. A target that simply never answered is not bad data.
+        if mirror._synq_refused is not None:
+            self._synq_bad(path, mirror._synq_refused)
 
     def _synq_replace(self, path: str, old, new) -> None:
         def swap(value):

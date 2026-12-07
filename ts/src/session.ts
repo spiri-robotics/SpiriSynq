@@ -480,6 +480,8 @@ class ObjectState {
   alive = false;
   closed = false;
   rehydrated: ((complete: boolean) => void) | null = null;
+  /** Why a state fetch was refused about this object itself, when it was (see `sr_rehydrate`). */
+  refused: string | null = null;
 
   constructor(
     readonly session: Session,
@@ -766,7 +768,7 @@ class ObjectState {
         (mirror) => {
           if (current()) place(mirror);
         },
-        () => {
+        (error: unknown) => {
           // Nobody answers: the field holds the placeholder, and `rebind` fills it in.
           const gone = new ObjectNotFound(topic, target, async () => {
             const again = await this.session.mirrorFor(target, topic);
@@ -774,6 +776,10 @@ class ObjectState {
             return again;
           });
           if (current()) place(gone);
+          // An owner that refused the state says why: that is bad data about this field, so it is
+          // reported here rather than on the object that never opened.
+          const why = (error as { refused?: string }).refused;
+          if (why !== undefined) this.emitBadData(path, why);
         },
       );
     this.pendingLinks.push(p);
@@ -843,6 +849,8 @@ class ObjectState {
         return;
       }
       case "badData":
+        // An empty path is about the object, not one field: what was refused was its state.
+        if (n.path === "") this.refused = n.reason;
         this.emitBadData(memberPath(n.path), n.reason);
         return;
       case "rehydrated":
@@ -1264,7 +1272,11 @@ export async function mirrorObject(def: TypeDef, topic: string, followLinks: boo
     };
   });
   if (!complete) {
+    const why = state.refused;
     state.close();
+    // Refused is not the same as unanswered: the owner said why, and that reason goes to whoever
+    // asked for this object.
+    if (why !== null) throw new TimeoutError(`${full}: ${why}`, why);
     throw new TimeoutError(`${full}: no ${def.name} answered with its state`);
   }
   await state.linksFollowed();

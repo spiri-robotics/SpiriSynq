@@ -188,22 +188,26 @@ test("a followed link's field keeps the old object until the new one has its sta
   await close(mirror, old, rebound);
 });
 
-test("a link to another type is followed as any other link", async () => {
+test("a link to the wrong type is refused, and reported where it sits", async () => {
   await ask({ op: "own", type: "Twin", name: "tw", topic: "tw", values: { label: "wrong" } });
   const mirror = await Yard.mirror("py/yard");
   (mirror as any).synq.onBadData((path: string, reason: string) => bad.push([path, reason]));
-  // A Python copy of the same object, which follows its links.
-  await ask({ op: "mirror", type: "Yard", name: "wt", topic: "py/yard" });
 
-  // `device` should hold a Battery and now points at a Twin. A state fetch names the type it wants,
-  // so the owner of `py/tw` refuses it (see `Route::Rehydrate`): nothing is applied, and each copy
-  // keeps a mirror with its defaults. Nothing reaches either copy's bad-data handler: the notice
-  // lands on the mirror that failed, which nobody holds. #388893e holds reporting it where the link
-  // sits.
+  // `device` should hold a Battery and now points at a Twin. The state fetch names the type it
+  // wants, so the owner of `py/tw` refuses it (`Route::Rehydrate`): nothing of the Twin is applied,
+  // the field holds a placeholder you can rebind, and the reason reaches this object's bad-data
+  // handler at the path of the link (#388893e).
   await ask({ op: "set", name: "y", field: "device", value: { link: "py/tw" } });
-  await until(() => (mirror as any).device?.voltage === 12.5, 8000);
-  assert.deepEqual(bad, [], "nothing is reported as bad data");
-  assert.ok(followed("py/tw")(await readBack("wt", "device", followed("py/tw"))), "Python follows it too");
+  await until(
+    () => (mirror as any).device instanceof ObjectNotFound && bad.length > 0,
+    12000,
+  );
+  const [path, reason] = bad[0];
+  assert.equal(path, "device");
+  assert.match(reason, /wrong type/);
+  // What serves the topic is the Twin; what was asked for is the Battery the field names.
+  assert.ok(reason.includes(TWIN_ID), reason);
+  assert.ok(reason.includes("3f1c9a2e-5b7d-4e8f-a1c3-6d9b2e4f7a10"), reason);
 
   await close(mirror);
 });
