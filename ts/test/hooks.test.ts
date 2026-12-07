@@ -98,14 +98,17 @@ function take(field: string): Seen | undefined {
   return at < 0 ? undefined : seen.splice(at, 1)[0];
 }
 
-/** Ask the peer what its Python hooks read, until one of them did. */
+/** Ask the peer what its Python hooks read, until one of them read a sample with bytes in it.
+ * Writing another field of the struct sends this one again, so an early record can hold the
+ * field's empty default: the test wants the sample the hook sent, not any sample. */
 async function pyHooks(tries = 40): Promise<any> {
   for (let at = 0; at < tries; at++) {
     const got = await ask({ op: "hooks" }, "hooks");
-    if (got.length > 0) return got[0];
+    const withBytes = got.find((record: any) => record.payload?.bytes !== undefined && record.payload.bytes !== "");
+    if (withBytes !== undefined) return withBytes;
     await new Promise((resolve) => setTimeout(resolve, 100));
   }
-  throw new Error("no Python hook read anything");
+  throw new Error("no Python hook read a sample with bytes in it");
 }
 
 async function close(...objects: object[]) {
@@ -296,9 +299,16 @@ test("a struct's field sends its own sample, and Python reads it", async () => {
     "the hook was given its struct, and read this one's quality",
   );
 
-  const value = await ask({ op: "getsub", name: "pp", field: "jpeg", sub: "data" }, "value");
-  // Python's `after_receive` prefixes what it read, so this says which copy's code made the value.
-  assert.equal(value.bytes, Buffer.concat([Buffer.from("py:"), Buffer.from([0xff, 0xd8, 3])]).toString("base64"));
+  // What an earlier sample left in the field can answer first, so read until this sample is there.
+  // Python's `after_receive` prefixes what it read, which says which copy's code made the value.
+  const want = Buffer.concat([Buffer.from("py:"), Buffer.from([0xff, 0xd8, 3])]).toString("base64");
+  let value: any = { bytes: "" };
+  for (let at = 0; at < 40 && value.bytes !== want; at++) {
+    value = await ask({ op: "getsub", name: "pp", field: "jpeg", sub: "data" }, "value");
+    if (value.bytes === want) break;
+    await new Promise((resolve) => setTimeout(resolve, 100));
+  }
+  assert.equal(value.bytes, want);
 
   await close(owner);
 });

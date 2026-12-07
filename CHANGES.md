@@ -296,6 +296,11 @@
   ordinary method run by its owner gets no query to read, and a raw one refuses the call: only a
   query carries a sample. The same file checks both caller hooks against Python, in both directions.
 
+- **A struct hook case waits for the sample, not for any record.** The case asked the Python peer
+  what its hooks read and took the first answer. An earlier record for that field carries its empty
+  default, so under load the payload assert saw `''` where `ffd803` was expected (measured in a full
+  run: 106 tests, 105 pass, 1 fail). `pyHooks` now asks until a record has bytes in its payload, and
+  the read-back of what Python's `after_receive` made waits for this sample too.
 ### Internal
 - **The prose job reads files, not the pull request's diff.** It ran Vale through an action
   whose annotations come from reviewdog, which fetches the diff to decide what to report; the
