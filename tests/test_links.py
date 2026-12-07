@@ -294,3 +294,29 @@ def test_two_entries_of_one_list_naming_one_topic_share_their_placeholder(other)
     camera.close()
     robot.close()
     mirror.close()
+
+
+def test_a_placeholder_left_by_a_closed_target_rebinds_to_a_new_owner(other):
+    """A closed target leaves a placeholder you can rebind, and the next owner fills it.
+
+    The object at the topic lived first and then closed, so the field faces the trail of a real
+    object rather than nothing: it becomes an `ObjectNotFound` naming that topic, and `rebind()`
+    fills it from whoever answers next (#5862284). A topic nobody served is pinned by
+    `test_a_mirror_follows_links`; a target that died after its state arrived keeps its mirror in
+    #53a188b. TypeScript behaves the same way, pinned in `ts/test/links.test.ts`.
+    """
+    dead = Camera("robot/cam6", synq_authoritive=True, exposure=0.5)
+    dead.close()
+    robot = Robot("robot/shelf6", synq_authoritive=True)
+    robot.camera = Link("host/robot/cam6")
+    mirror = Robot.from_topic("host/robot/shelf6", session=other)
+    wait_for(lambda: isinstance(mirror.camera, ObjectNotFound), 8.0)
+    assert mirror.camera.topic == "host/robot/cam6"
+
+    fresh = Camera("robot/cam6", synq_authoritive=True, exposure=0.9)
+    found = mirror.camera.rebind()
+    assert mirror.camera is found and found.exposure == 0.9
+
+    fresh.close()
+    robot.close()
+    mirror.close()

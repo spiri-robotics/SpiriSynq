@@ -228,6 +228,23 @@ test("a mirror of a topic serving another type fails with the owner's reason", a
   assert.ok(why.includes("3f1c9a2e-5b7d-4e8f-a1c3-6d9b2e4f7a10"), why); // what was asked for
 });
 
+test("a placeholder left by a closed target rebinds to the next owner at that topic", async () => {
+  // The Python target lives first and then closes, so the topic carries the trail of a live object.
+  await ask({ op: "own", type: "Battery", name: "ba6", topic: "ba6", values: { voltage: 1.1 } });
+  await ask({ op: "close", name: "ba6" });
+  await ask({ op: "own", type: "Yard", name: "y6", topic: "yard6", values: { name: "six" } });
+  await ask({ op: "set", name: "y6", field: "device", value: { link: "py/ba6" } });
+  const mirror = (await Yard.mirror("py/yard6")) as any;
+  await until(() => mirror.device instanceof ObjectNotFound, 20000);
+  assert.equal(mirror.device.topic, "py/ba6"); // a placeholder naming the topic, as in Python
+
+  await ask({ op: "own", type: "Battery", name: "ba7", topic: "ba6", values: { voltage: 2.2 } });
+  const found = await mirror.device.rebind();
+  assert.equal(found.voltage, 2.2); // the new owner's state arrives in the field too (#5862284)
+  assert.equal(mirror.device.voltage, 2.2);
+  await close(mirror);
+});
+
 test("a followed link keeps its mirror when the owner goes away", async () => {
   // Python owns both ends: the Battery at py/ba9 that `device` links to, and the Yard holding it.
   await ask({ op: "own", type: "Battery", name: "ba9", topic: "ba9", values: { voltage: 3.1 } });
