@@ -390,3 +390,39 @@ def test_a_kept_copy_reads_alive_again_when_another_type_takes_the_topic(other):
     tripod.close()
     robot.close()
     mirror.close()
+
+
+def test_an_orphaned_copy_adopts_a_new_owner_of_its_own_type(other):
+    """A new object of the same type at that topic takes the copy over: values flow on, no notice.
+
+    The first owner closes and the field keeps its stale copy (#53a188b). When another `Camera`
+    takes that topic, the mirror reads its state, `synq_alive` returns, and later puts from the new
+    owner keep arriving at the same copy: a restarted object carries on through the mirror it
+    already has (#7ac6839). Nothing reports a takeover - it is not bad data. #4f9dcbb holds the
+    case where the new holder is of another type and the copy is not taken over. TypeScript, too.
+    """
+    camera = Camera("robot/cam3", synq_authoritive=True, exposure=0.3)
+    robot = Robot("robot/shelf3", synq_authoritive=True)
+    robot.camera = Link("host/robot/cam3")
+    mirror = Robot.from_topic("host/robot/shelf3", session=other)
+    wait_for(lambda: getattr(mirror.camera, "exposure", None) == 0.3)
+    bad: list[tuple[str, str]] = []
+    mirror.synq_signal_bad_data.connect(lambda path, reason: bad.append((path, reason)))
+
+    camera.close()
+    wait_for(lambda: not mirror.camera.synq_alive)
+    assert mirror.camera.exposure == 0.3  # stale, and saying so
+
+    fresh = Camera("robot/cam3", synq_authoritive=True, exposure=0.7)
+    wait_for(lambda: mirror.camera.exposure == 0.7)  # the new owner's state arrives in that copy
+    assert mirror.camera.synq_alive
+
+    fresh.exposure = 0.9
+    wait_for(lambda: mirror.camera.exposure == 0.9)  # and it keeps following the new owner
+
+    with pytest.raises(AssertionError):  # a takeover is not bad data: nothing to report
+        wait_for(lambda: len(bad) > 0, 1.0)
+
+    fresh.close()
+    robot.close()
+    mirror.close()

@@ -228,6 +228,30 @@ test("a mirror of a topic serving another type fails with the owner's reason", a
   assert.ok(why.includes("3f1c9a2e-5b7d-4e8f-a1c3-6d9b2e4f7a10"), why); // what was asked for
 });
 
+test("an orphaned copy adopts a new owner of its own type", async () => {
+  // The Battery at py/ba3 closed and left the copy stale; another Battery takes that same topic.
+  await ask({ op: "own", type: "Battery", name: "ba3", topic: "ba3", values: { voltage: 1.2 } });
+  await ask({ op: "own", type: "Yard", name: "y3", topic: "yard3", values: { name: "three" } });
+  await ask({ op: "set", name: "y3", field: "device", value: { link: "py/ba3" } });
+  const mirror = (await Yard.mirror("py/yard3")) as any;
+  await until(() => mirror.device?.voltage === 1.2, 20000); // a value that only travels with state
+  const bad: [string, string][] = [];
+  mirror.synq.onBadData((path: string, reason: string) => bad.push([path, reason]));
+
+  await ask({ op: "close", name: "ba3" });
+  await until(() => mirror.device.synq.alive === false, 20000); // stale but kept (#53a188b)
+  assert.equal(mirror.device.voltage, 1.2);
+
+  await ask({ op: "own", type: "Battery", name: "ba3b", topic: "ba3", values: { voltage: 2.4 } });
+  await until(() => mirror.device?.voltage === 2.4, 5000); // the new owner writes into that copy
+  assert.equal(mirror.device.synq.alive, true);
+
+  await ask({ op: "set", name: "ba3b", field: "voltage", value: 2.9 });
+  await until(() => mirror.device?.voltage === 2.9, 5000); // and the copy keeps following it
+  assert.deepEqual(bad, [], JSON.stringify(bad)); // a takeover is not bad data (#7ac6839)
+  await close(mirror);
+});
+
 test("a kept copy reads alive again when another type takes its topic", async () => {
   // Today's semantics, sharp edge included: `alive` speaks for the key, not for what was copied.
   await ask({ op: "own", type: "Battery", name: "ba4", topic: "ba4", values: { voltage: 1.7 } });

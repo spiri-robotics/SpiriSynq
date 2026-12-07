@@ -377,6 +377,11 @@
   key comes back, so the copy reads alive again while nothing is fetched or reported and no `rebind`
   exists on it. Today's semantics: #4f9dcbb decides whether a revival must be checked by type
   (#3b70cbf).
+- **An orphaned copy taken over by a new owner of its own type is pinned in both bindings.** After
+  the followed owner closes, another object at that topic of the same type writes into the copy the
+  mirror already has: its values arrive, `synq_alive`/`synq.alive` returns, later puts keep coming,
+  and nothing is reported. A restarted device therefore carries on through an existing mirror
+  (#7ac6839); a new holder of another type does none of this, which stays on #4f9dcbb.
 
 ### Internal
 - **The prose job reads files, not the pull request's diff.** It ran Vale through an action
