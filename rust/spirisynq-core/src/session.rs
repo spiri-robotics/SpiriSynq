@@ -1569,14 +1569,14 @@ impl Session {
                     },
                     // A fetch refused because the owner is another type: that is bad data, not a
                     // field that failed to arrive.
-                    RequestKind::Rehydrate(object) => Notice::BadData {
-                        object,
-                        path: String::new(),
-                        reason: match &error {
-                            ReplyError::Remote { kind, message } => format!("{kind}: {message}"),
-                            ReplyError::Undecodable(why) => why.clone(),
-                        },
-                    },
+                    RequestKind::Rehydrate(object) => {
+                        let (kind, message) = error.parts();
+                        Notice::BadData {
+                            object,
+                            path: String::new(),
+                            reason: format!("{kind}: {message}"),
+                        }
+                    }
                     _ => return,
                 };
                 self.notices.push_back(notice);
