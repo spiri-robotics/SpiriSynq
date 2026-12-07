@@ -228,6 +228,29 @@ test("a mirror of a topic serving another type fails with the owner's reason", a
   assert.ok(why.includes("3f1c9a2e-5b7d-4e8f-a1c3-6d9b2e4f7a10"), why); // what was asked for
 });
 
+test("a kept copy reads alive again when another type takes its topic", async () => {
+  // Today's semantics, sharp edge included: `alive` speaks for the key, not for what was copied.
+  await ask({ op: "own", type: "Battery", name: "ba4", topic: "ba4", values: { voltage: 1.7 } });
+  await ask({ op: "own", type: "Yard", name: "y4", topic: "yard4", values: { name: "four" } });
+  await ask({ op: "set", name: "y4", field: "device", value: { link: "py/ba4" } });
+  const mirror = (await Yard.mirror("py/yard4")) as any;
+  await until(() => mirror.device?.voltage === 1.7, 20000); // a value that only travels with state
+  const bad: [string, string][] = [];
+  mirror.synq.onBadData((path: string, reason: string) => bad.push([path, reason]));
+
+  await ask({ op: "close", name: "ba4" });
+  await until(() => mirror.device.synq.alive === false, 20000); // the copy says it is stale (#53a188b)
+  assert.equal(mirror.device.voltage, 1.7);
+
+  // A foreign holder takes that topic, and liveliness for the key comes back for it.
+  await ask({ op: "own", type: "Twin", name: "tw8", topic: "ba4", values: { label: "four" } });
+  await until(() => mirror.device.synq.alive === true, 20000); // what #4f9dcbb asks about
+  assert.equal(mirror.device.voltage, 1.7); // still the values of an object that closed
+  await new Promise((r) => setTimeout(r, 1000));
+  assert.deepEqual(bad, [], JSON.stringify(bad)); // nothing fetched, so nothing to report (#3b70cbf)
+  await close(mirror);
+});
+
 test("a placeholder whose topic is taken by another type keeps its placeholder", async () => {
   // The Battery at py/ba5 lived and closed, so `device` holds a placeholder for that topic.
   await ask({ op: "own", type: "Battery", name: "ba5", topic: "ba5", values: { voltage: 1.1 } });

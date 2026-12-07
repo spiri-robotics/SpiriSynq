@@ -356,3 +356,37 @@ def test_a_placeholder_whose_topic_is_taken_by_another_type_keeps_its_placeholde
     tripod.close()
     robot.close()
     mirror.close()
+
+
+def test_a_kept_copy_reads_alive_again_when_another_type_takes_the_topic(other):
+    """Sharp edge, recorded: `synq_alive` speaks for the key, not for the object copied.
+
+    The followed owner closes, and the field keeps its copy with its last value (#53a188b). An
+    object of another type then takes that topic: liveliness for the key comes back, and the
+    stale copy reads alive again. Nothing is fetched, no notice arrives, and a live mirror has
+    no `rebind` to reach the new object. This pins today's semantics - #4f9dcbb decides whether
+    a revival must be checked by type. TypeScript reads the same way, pinned in its links tests.
+    """
+    camera = Camera("robot/cam4", synq_authoritive=True, exposure=0.3)
+    robot = Robot("robot/shelf4", synq_authoritive=True)
+    robot.camera = Link("host/robot/cam4")
+    mirror = Robot.from_topic("host/robot/shelf4", session=other)
+    wait_for(lambda: getattr(mirror.camera, "exposure", None) == 0.3)
+    bad: list[tuple[str, str]] = []
+    mirror.synq_signal_bad_data.connect(lambda path, reason: bad.append((path, reason)))
+
+    camera.close()
+    wait_for(lambda: not mirror.camera.synq_alive)  # the copy stays, and says it is stale
+    assert mirror.camera.exposure == 0.3
+
+    tripod = Tripod("robot/cam4", synq_authoritive=True, legs=5)
+    wait_for(lambda: mirror.camera.synq_alive)  # liveliness returned for the key alone
+    assert isinstance(mirror.camera, Camera), type(mirror.camera)
+    assert mirror.camera.exposure == 0.3  # values nobody serves any more
+
+    with pytest.raises(AssertionError):  # nothing was fetched, so there is nothing to report
+        wait_for(lambda: len(bad) > 0, 1.0)
+
+    tripod.close()
+    robot.close()
+    mirror.close()

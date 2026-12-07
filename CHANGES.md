@@ -372,6 +372,11 @@
   closes, the link field holds a not-found placeholder, and another type then serves that topic:
   nothing is refetched or reported on its own, the placeholder stays, and an explicit rebind raises
   the wrong-type reason with both type ids (#93739d7).
+- **A kept copy revived by a foreign owner is pinned in both bindings.** A followed owner closes and
+  the field keeps its stale copy; when an object of another type takes that topic, liveliness for the
+  key comes back, so the copy reads alive again while nothing is fetched or reported and no `rebind`
+  exists on it. Today's semantics: #4f9dcbb decides whether a revival must be checked by type
+  (#3b70cbf).
 
 ### Internal
 - **The prose job reads files, not the pull request's diff.** It ran Vale through an action
