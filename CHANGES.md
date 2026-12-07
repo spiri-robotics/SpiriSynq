@@ -305,6 +305,9 @@
   default, so under load the payload assert saw `''` where `ffd803` was expected (measured in a full
   run: 106 tests, 105 pass, 1 fail). `pyHooks` now asks until a record has bytes in its payload, and
   the read-back of what Python's `after_receive` made waits for this sample too.
+- **One line for zenoh's `_anyke` marker.** A get that accepts replies on any key now writes the
+  marker by suffix, since every such get the core sends names the type it wants. The branch for a bare
+  marker was unreachable and left one line uncovered in `make rust-test`.
 ### Internal
 - **The prose job reads files, not the pull request's diff.** It ran Vale through an action
   whose annotations come from reviewdog, which fetches the diff to decide what to report; the

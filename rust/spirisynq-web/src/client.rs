@@ -406,11 +406,12 @@ impl Client {
                 timeout_ms,
             } => {
                 let rid = self.wire_id();
-                let parameters = match (any_reply_keys, parameters.is_empty()) {
-                    (false, _) => parameters,
-                    (true, true) => "_anyke".to_string(),
-                    (true, false) => format!("{parameters};_anyke"),
-                };
+                // zenoh's marker for "reply on any key" goes after the parameters, with a `;` when
+                // there are any. Every get the core sends with the marker names what it wants, so a
+                // bare marker doesn't come through here; the assert keeps that honest.
+                debug_assert!(!(any_reply_keys && parameters.is_empty()));
+                let marker = if any_reply_keys { ";_anyke" } else { "" };
+                let parameters = format!("{parameters}{marker}");
                 let deadline = timeout_ms.map(|ms| now + Duration::from_millis(ms));
                 let local: Vec<EntityId> = self
                     .queryables
