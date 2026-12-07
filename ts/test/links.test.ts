@@ -228,6 +228,36 @@ test("a mirror of a topic serving another type fails with the owner's reason", a
   assert.ok(why.includes("3f1c9a2e-5b7d-4e8f-a1c3-6d9b2e4f7a10"), why); // what was asked for
 });
 
+test("a refused link inside a collection is a placeholder at its slot", async () => {
+  await ask({ op: "own", type: "Twin", name: "tw8", topic: "tw8", values: { label: "x" } });
+  await ask({ op: "own", type: "Yard", name: "y3", topic: "yard3", values: { name: "three" } });
+  const mirror = await Yard.mirror("py/yard3");
+  const refused: [string, string][] = [];
+  (mirror as any).synq.onBadData((path: string, reason: string) => refused.push([path, reason]));
+
+  // Python's owner puts a list and a map whose entries point at a Twin, asked for as a Cell. A
+  // collection travels as one value, so the path named is the field's own (#388893e).
+  await ask({ op: "set", name: "y3", field: "spares", value: [{ link: "py/tw8" }] });
+  await ask({ op: "set", name: "y3", field: "spots", value: { first: { link: "py/tw8" } } });
+  await until(
+    () =>
+      (mirror as any).spares[0] instanceof ObjectNotFound &&
+      (mirror as any).spots.first instanceof ObjectNotFound,
+    20000,
+  );
+  const paths = refused.map((r) => r[0]).sort();
+  assert.deepEqual(paths, ["spares", "spots"], JSON.stringify(refused));
+  for (const [, reason] of refused) {
+    assert.match(reason, /wrong type/);
+    assert.ok(reason.includes(TWIN_ID), reason); // what serves the topic
+  }
+
+  // Rebinding tries the fetch again, and it is refused again: the slot keeps a placeholder.
+  const gone = (mirror as any).spares[0];
+  await assert.rejects(() => gone.rebind(), /wrong type/);
+  await close(mirror);
+});
+
 test("a placeholder made by hand mirrors its topic when rebound", async () => {
   // A not-found placeholder carried from elsewhere has no field to fill, so `rebind` only mirrors.
   const gone = new ObjectNotFound("py/b2", Cell);

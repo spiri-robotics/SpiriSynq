@@ -338,6 +338,10 @@
 - **A mirror of the wrong type is pinned in TypeScript.** A case mirrors a topic that serves a
   `Twin` as a `Battery`, and reads the owner's refusal off the `TimeoutError`: both type ids, in
   the message and on `refused`. The path existed since 988a13e untested (#27dd610).
+- **A refused link inside a collection is pinned in TypeScript.** A mirror of an object Python
+  owns gets a list and a map whose links point at another type: each slot holds an
+  `ObjectNotFound`, the reason arrives at each field's path, and rebinding is refused again
+  (#cddf760). Python matches for a list; its map case is wrong, and that stays on the card.
 
 ### Internal
 - **The prose job reads files, not the pull request's diff.** It ran Vale through an action
