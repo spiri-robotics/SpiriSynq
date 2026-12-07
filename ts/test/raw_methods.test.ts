@@ -220,6 +220,24 @@ test("an owner that yields something besides a Reply fails the call", async () =
   await close(owner);
 });
 
+test("an owner that calls its own ordinary method gets no query", async () => {
+  const Local = synq
+    .type("Local", { id: "9c2d4e6f-8a0b-4c1d-9e3f-5b7d9c1e0a24:1" })
+    .fields({ kept: t.int() })
+    .remote("twice", {
+      params: { n: t.int() },
+      returns: t.int(),
+      run(self, { n }, query) {
+        return n + (query === null ? 1 : 0);
+      },
+    });
+  const owner = await Local.own("./local", { kept: 1 });
+
+  assert.equal(await (owner as any).twice({ n: 3 }), 4, "its own code answers, with no query to read");
+
+  await close(owner);
+});
+
 test("an owner can't call its own raw method", async () => {
   const owner = (await Shooter.own("./own-call", { taken_at: 1 })) as any;
   assert.throws(() => owner.snapshot({ which: "front" }), /raw remote method: only a query can call it/);

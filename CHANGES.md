@@ -267,6 +267,11 @@
   `Initializing(..)`): a box with none to give prints why and stops, and only a provider saying
   `Ready(..)` that hands over nothing is a fault. Sending a payload already in zenoh's container is
   tested on its own, without shared memory, so what it covers is covered on every box.
+
+- **A page calling its own remote method is pinned.** `ts/test/raw_methods.test.ts` shows an
+  ordinary method run by its owner gets no query to read, and a raw one refuses the call: only a
+  query carries a sample. The same file checks both caller hooks against Python, in both directions.
+
 ### Internal
 - **The prose job reads files, not the pull request's diff.** It ran Vale through an action
   whose annotations come from reviewdog, which fetches the diff to decide what to report; the
