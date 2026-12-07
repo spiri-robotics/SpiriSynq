@@ -111,3 +111,10 @@ revisions:
       holds a not-found placeholder.
     author: Spiri Robotics
     draft: true
+  - revision: "0.14"
+    date: 2026-12-07
+    summary: >-
+      Says what happens when two fields name one link topic: the state is fetched once, and each place
+      that holds such a link gets its own placeholder and its own bad-data notice.
+    author: Spiri Robotics
+    draft: true

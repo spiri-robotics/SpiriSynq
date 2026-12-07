@@ -253,6 +253,11 @@
 - **A wrong-type link says what it leaves behind.** The guide now states that the owner refuses
   the state fetch, so nothing arrives, the bad-data notice reaches the object holding the link at
   the field's path, and the field holds a not-found placeholder (#8743d09).
+- **The guide says what two fields naming one link topic do.** One object can point at the same
+  topic twice, from two fields or from two entries of one list. `docs/guide/nested_objects.md`
+  now says the state is fetched once for that topic, that every place holding such a link gets a
+  placeholder and a bad-data notice of its own, and that rebinding fills only the field that
+  asked (#7ffe58f, following `ece9970`).
 
 ### Tests
 
