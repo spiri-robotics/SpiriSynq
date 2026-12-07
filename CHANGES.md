@@ -244,6 +244,9 @@
   `type=<the $id wanted>`, and an owner of another type answers `wrong type` with no field
   values: a binding written from the page now knows to check (#ae626c9; the behaviour landed in
   6166ff6).
+- **A wrong-type link says what it leaves behind.** The guide now states that the owner refuses
+  the state fetch, so nothing arrives, the bad-data notice reaches the object holding the link at
+  the field's path, and the field holds a not-found placeholder (#8743d09).
 
 ### Tests
 

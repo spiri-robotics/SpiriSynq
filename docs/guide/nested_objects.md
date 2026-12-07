@@ -246,7 +246,10 @@ On the wire, `robots` is a mapping from names to links. A mirror of the fleet fo
 
 - **The target has the wrong type.** A link to something that isn't a `Camera` in a
   `Camera` field is bad incoming data, handled like any other (see
-  [Bad incoming data](objects.md#bad-incoming-data)).
+  [Bad incoming data](objects.md#bad-incoming-data)). The state fetch names the type it wants, so an
+  owner of another type refuses it and sends no values at all: the bad-data notice arrives on the
+  object that holds the link, at the field's path, and the field then holds a not-found placeholder
+  like the one below.
 - **Nobody serves the topic.** The field holds a not-found placeholder, which carries the link's
   topic. It isn't retried on its own. Rebind it to try again, for example once the owner has
   started; on success the field holds a mirror.

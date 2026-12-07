@@ -103,3 +103,11 @@ revisions:
       foreign object. The protocol page says so on both sides of its checklist.
     author: Spiri Robotics
     draft: true
+  - revision: "0.13"
+    date: 2026-12-07
+    summary: >-
+      Says what a link to the wrong type leaves behind: the owner refuses the state fetch, the
+      bad-data notice arrives on the object holding the link at the field's path, and the field
+      holds a not-found placeholder.
+    author: Spiri Robotics
+    draft: true
