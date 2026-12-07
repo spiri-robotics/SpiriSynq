@@ -5,7 +5,7 @@
 import assert from "node:assert/strict";
 import { after, before, test } from "node:test";
 
-import { Link, ObjectNotFound, synq, t } from "../src/index.js";
+import { Link, ObjectNotFound, TimeoutError, synq, t } from "../src/index.js";
 import { network, python, until, type Net, type Proc } from "./net.js";
 
 const YARD_ID = "c8f1a63d-4b7e-49c2-a0d5-7e3b9f214c8a:1";
@@ -210,6 +210,22 @@ test("a link to the wrong type is refused, and reported where it sits", async ()
   assert.ok(reason.includes("3f1c9a2e-5b7d-4e8f-a1c3-6d9b2e4f7a10"), reason);
 
   await close(mirror);
+});
+
+test("a mirror of a topic serving another type fails with the owner's reason", async () => {
+  // `py/tw` holds a Twin, asked for here as a Battery. The owner refuses the state fetch
+  // (#388893e), and the failure says so instead of reading like a bare timeout: the core's reason is
+  // in the message and on `refused`, which is what a caller that wants to recover keys on.
+  const failure = await Battery.mirror("py/tw").then(
+    () => null,
+    (e: unknown) => e,
+  );
+  assert.ok(failure instanceof TimeoutError, "the mirror opened when it should not have");
+  assert.match(failure.message, /wrong type/);
+  const why = failure.refused ?? "";
+  assert.match(why, /py\/tw serves/);
+  assert.ok(why.includes(TWIN_ID), why); // what serves the topic
+  assert.ok(why.includes("3f1c9a2e-5b7d-4e8f-a1c3-6d9b2e4f7a10"), why); // what was asked for
 });
 
 test("a placeholder made by hand mirrors its topic when rebound", async () => {

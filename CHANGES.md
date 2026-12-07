@@ -240,6 +240,7 @@
   opened for. An owner of another type answers `wrong type`, naming both ids, instead of its values:
   a link to an object of the wrong type no longer fills a mirror with fields that object doesn't have.
   Nothing reaches a bad-data handler yet; #388893e holds reporting it at the field the link sits in.
+
 ### Tests
 
 - **The pty tests wait for the shell, not the clock.** `type_into` read for a fixed 1.5 seconds
@@ -327,6 +328,9 @@
 - **The un-inspectable callback arm is pinned.** A test hands `_wants_trigger` a C callable and a
   non-callable, the two shapes `inspect.signature` refuses, so the fallback runs again and Python's
   coverage gate holds: 3595 statements, 0 missed (#ebaf16d).
+- **A mirror of the wrong type is pinned in TypeScript.** A case mirrors a topic that serves a
+  `Twin` as a `Battery`, and reads the owner's refusal off the `TimeoutError`: both type ids, in
+  the message and on `refused`. The path existed since 988a13e untested (#27dd610).
 
 ### Internal
 - **The prose job reads files, not the pull request's diff.** It ran Vale through an action
