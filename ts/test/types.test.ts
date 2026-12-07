@@ -149,7 +149,6 @@ test("what this version hasn't got throws by name", () => {
     assert.throws(() => (f as unknown as () => unknown)(), /WASM code/);
   }
   const loose = Flags as any;
-  assert.throws(() => (Gps as any).hooks("latitude", {}), /Field hooks/);
   assert.throws(() => loose.remoteRaw("x", {}), /needs `run`, `beforeCall` or `afterCall`/);
   assert.throws(() => loose.remoteRaw("y", { run: {} }), /WASM code/);
   // `code` is WASM code in the guide's API: any value for it goes unanswered.

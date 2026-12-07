@@ -81,8 +81,7 @@
   `attachment`; `sample.decode()` reads one written the usual way and refuses another encoding.
   What a hook returns is what the copy holds, and a sample that fails to read is reported on
   `onBadData` instead of applied. The bridge gained `sendValue` and `yamlDecode`, and `sendRaw` takes
-  this sample's `priority` and `reliable`. Hooks on a struct's fields, WASM hooks and on-demand
-  fields follow in their own tickets.
+  this sample's `priority` and `reliable`. Hooks written in WebAssembly follow in their own ticket.
 
 - **An on-demand field works in TypeScript.** A field declared `.onDemand()` travels only to the copies
   that asked for it: `await mirror.synq.subscribe("frame")` fetches its last value and follows the owner's
@@ -102,6 +101,14 @@
   as a sample and yields what callers see. An ordinary `.remote` takes both hooks too. The bridge
   gained `callRaw`, `replyRaw` and `yamlEncode`; a raw method declared with no code at all, or with
   WASM code, is refused by name.
+
+- **A struct's fields have hooks too.** `synq.struct(...).hooks("data", { beforeSend, afterReceive })`
+  gives one member of a struct code at each end of the trip, and it runs wherever that struct is used. A
+  hook's `self` is the struct that holds the field, so a JPEG can name its own quality in the sample it
+  sends; the binding resolves a nested path such as `jpeg/data` to that struct, and marks the field raw in
+  the core's settings at any depth. A frozen struct refuses hooks: its fields travel as one value, so none
+  has a key of its own to hook. `ts/test/hooks.test.ts` checks both directions against Python on a field
+  that is on demand as well, and shows a copy without hooks getting its bad data at the nested path.
 
 ### Fixes
 

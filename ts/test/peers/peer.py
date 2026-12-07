@@ -145,12 +145,59 @@ class Streamer(SyncableObject):
     frame_on_demand = True
 
 
+# What a Python hook read: each entry is one sample, so a TypeScript test can ask what arrived.
+HOOKS: list[dict] = []
+
+
+@dataclass
+class Jpeg(SubSyncableDataclass):
+    """A struct whose own field carries its sample: `data` travels as bytes of an encoding of its
+    own.
+
+    The TypeScript tests declare the same struct with its hooks written in TypeScript, so each copy
+    checks what the other sent at the nested path `jpeg/data`. Its attachment names a field of the
+    struct itself, which is what a struct's hook is given as `self`.
+    """
+
+    quality: int = 80
+    data: bytes = b""
+    data_on_demand = True
+
+    def data_before_send(self, data: bytes, sample: Sample) -> None:
+        sample.send(data, encoding="image/jpeg", attachment=f"py-q={self.quality}".encode())
+
+    def data_after_receive(self, sample: Sample) -> bytes:
+        HOOKS.append(
+            {
+                "field": "jpeg/data",
+                "encoding": sample.encoding or "",
+                "payload": sample.payload,
+                "attachment": sample.attachment,
+                "quality": self.quality,
+            }
+        )
+        return b"py:" + sample.payload
+
+
+@dataclass
+class Photo(SyncableObject):
+    """An object whose hook sits on a struct's field rather than on one of its own.
+
+    `jpeg/data` is on demand as well, so only a mirror that asked for it by name hears the writes.
+    """
+
+    synq_type_id = "2b6d4f80-7c9e-4a13-85b7-6d0f2a4c8e93:1"
+
+    jpeg: Jpeg = field(default_factory=Jpeg)
+
+
 # The inventory types are owned by name, so their methods have Python code behind them.
 TYPES = {
     "Battery": Battery,
     "Camera": Camera,
     "Crate": Crate,
     "Depot": Depot,
+    "Photo": Photo,
     "Rack": Rack,
     "Scene": Scene,
     "Streamer": Streamer,
@@ -263,6 +310,13 @@ def run(op: dict) -> None:
         say("done")
     elif kind == "get":
         say("value", getattr(objects[op["name"]], op["field"]))
+    elif kind == "getsub":
+        # A field of a struct field: `jpeg` then `data`.
+        say("value", getattr(getattr(objects[op["name"]], op["field"]), op["sub"]))
+    elif kind == "hooks":
+        # What the Python hooks read since last asked, and the asking clears the list.
+        say("hooks", HOOKS.copy())
+        HOOKS.clear()
     elif kind == "call":
         method = getattr(objects[op["name"]], op["method"])
         result = method(**native(op.get("args", {})))

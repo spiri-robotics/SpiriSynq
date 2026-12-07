@@ -49,6 +49,16 @@ export interface FieldHooks {
   afterReceive?: Fn;
 }
 
+/** Check a field's hooks: only the two this version runs, and each is this copy's own code. */
+function checkHooks(owner: string, field: string, hooks: FieldHooks): void {
+  if (Object.values(hooks).some((fn) => fn !== undefined && typeof fn !== "function")) notYet("WASM code");
+  for (const name of Object.keys(hooks)) {
+    if (name !== "beforeSend" && name !== "afterReceive") {
+      throw new TypeError(`${owner}.${field} has no hook \`${name}\`: only \`beforeSend\` and \`afterReceive\``);
+    }
+  }
+}
+
 interface Parts {
   fieldMap: Record<string, Describes>;
   properties: Record<string, Fn>;
@@ -170,14 +180,7 @@ export class TypeDef {
    * this process. */
   hooks(field: string, hooks: FieldHooks): TypeDef {
     if (!(field in this.parts.fieldMap)) throw new TypeError(`${this.name} has no field \`${field}\``);
-    for (const [name, fn] of Object.entries(hooks)) {
-      if (name !== "beforeSend" && name !== "afterReceive") {
-        throw new TypeError(
-          `${this.name}.${field} has no hook \`${name}\`: only \`beforeSend\` and \`afterReceive\``,
-        );
-      }
-      if (typeof fn !== "function") notYet("WASM code");
-    }
+    checkHooks(this.name, field, hooks);
     return this.with({ hooks: { ...this.parts.hooks, [field]: hooks } });
   }
 
@@ -272,22 +275,50 @@ export class StructType implements StructLike {
     readonly fieldMap: Record<string, Describes> = {},
     readonly isFrozen = false,
     readonly tag = `!${name}`,
+    /** Hooks of this struct's own fields, by member name. A schema carries none: hooks are code. */
+    readonly fieldHooks: Record<string, FieldHooks> = {},
   ) {}
 
   fields(fields: Record<string, Describes>): StructType {
-    return new StructType(this.name, this.id, { ...this.fieldMap, ...fields }, this.isFrozen, this.tag);
+    return new StructType(
+      this.name,
+      this.id,
+      { ...this.fieldMap, ...fields },
+      this.isFrozen,
+      this.tag,
+      this.fieldHooks,
+    );
   }
 
   frozen(): StructType {
-    return new StructType(this.name, this.id, this.fieldMap, true, this.tag);
+    if (Object.keys(this.fieldHooks).length > 0) {
+      throw new TypeError(`${this.name} has field hooks: freezing it would leave them with no field to hook`);
+    }
+    return new StructType(this.name, this.id, this.fieldMap, true, this.tag, this.fieldHooks);
   }
 
   optional(): Field {
     return new Field("struct", this).optional();
   }
 
-  hooks(_field: string, _hooks: unknown): StructType {
-    return notYet("Field hooks (`beforeSend`, `afterReceive`)");
+  /** Give one of this struct's fields its own code at each end of the trip, as `TypeBuilder.hooks`
+   * does for an object's field. The struct is the hook's `self`, so the same hooks run wherever the
+   * struct is used; a frozen struct has no field of its own on the wire to hook. */
+  hooks(field: string, hooks: FieldHooks): StructType {
+    if (!(field in this.fieldMap)) throw new TypeError(`${this.name} has no field \`${field}\``);
+    checkHooks(this.name, field, hooks);
+    if (this.isFrozen) {
+      // A frozen struct is one value on the wire: there's no key of its own for a hook to sit on.
+      throw new TypeError(`${this.name} is frozen: its fields travel as one value, so none has a hook of its own`);
+    }
+    return new StructType(
+      this.name,
+      this.id,
+      this.fieldMap,
+      this.isFrozen,
+      this.tag,
+      { ...this.fieldHooks, [field]: hooks },
+    );
   }
 }
 

@@ -397,6 +397,30 @@ function structOf(d: Describes): StructLike | null {
   return f instanceof Field && f.kind === "struct" ? (f.item as StructLike) : null;
 }
 
+/** The hooks a struct was declared with, by member name. A struct read from a schema has none:
+ * hooks are this copy's code, and no schema carries them. */
+function structHooks(st: StructLike): Record<string, FieldHooks> {
+  return (st as { fieldHooks?: Record<string, FieldHooks> }).fieldHooks ?? {};
+}
+
+/** The hooks the field at `path` was declared with, `jpeg/data` included: an object's own fields
+ * take them from the type, and a struct's field takes them from the struct that holds it. */
+function pathHooks(def: TypeDef, path: string): FieldHooks | undefined {
+  const names = path.split("/");
+  let fields: Record<string, Describes> = def.parts.fieldMap;
+  let hooks: Record<string, FieldHooks> = def.parts.hooks;
+  for (const [at, name] of names.entries()) {
+    const d = fields[name];
+    if (d === undefined) return undefined;
+    if (at === names.length - 1) return hooks[name];
+    const st = structOf(d);
+    if (st === null) return undefined;
+    fields = st.fieldMap;
+    hooks = structHooks(st);
+  }
+  return undefined;
+}
+
 /** The path the core knows a field by. An on-demand field is written here without its `@`, which
  * its key and the core's own path carry: `frame` here is `@frame` there. */
 function corePath(def: TypeDef, path: string): string {
@@ -521,10 +545,19 @@ class ObjectState {
     if (changed) this.changed(path);
   }
 
-  /** The hooks a top-level field was declared with. A struct's fields have none in this version. */
+  /** The hooks the field at `path` was declared with, at any depth: see `pathHooks`. */
   private fieldHooks(path: string): FieldHooks | undefined {
-    const [name, ...rest] = path.split("/");
-    return rest.length === 0 ? this.def.parts.hooks[name] : undefined;
+    return pathHooks(this.def, path);
+  }
+
+  /** What a hook is given as `self`: the object for its own fields, and the struct for one of
+   * those fields - which is what Python's `<field>_before_send` on a sub-dataclass gets. */
+  private hookSelf(path: string): unknown {
+    const names = path.split("/");
+    names.pop();
+    let holder: any = this.instance;
+    for (const name of names) holder = holder?.[name];
+    return holder;
   }
 
   /** Publish a hooked field's write. `beforeSend` gets the value and a sample it sends exactly once,
@@ -579,7 +612,7 @@ class ObjectState {
         );
       },
     };
-    beforeSend(this.instance, value, sample);
+    beforeSend(this.hookSelf(path), value, sample);
     if (open) throw new TypeError(`${path}_beforeSend returned without sending`);
     this.session.with((core, now) => {
       for (const op of out) op(core, now);
@@ -611,7 +644,7 @@ class ObjectState {
         return this.decodeText(path, this.session.with((core) => core.yamlDecode(payload)), d);
       },
     };
-    return afterReceive(this.instance, sample);
+    return afterReceive(this.hookSelf(path), sample);
   }
 
   private store(path: string, value: unknown, d: Describes): void {
@@ -1227,7 +1260,7 @@ function qosOf(o: SampleQos | undefined): [string | null, boolean | null] {
 
 function objectOptions(def: TypeDef): string {
   const fields: Record<string, object> = {};
-  const add = (prefix: string, map: Record<string, Describes>) => {
+  const add = (prefix: string, map: Record<string, Describes>, hooks: Record<string, FieldHooks>) => {
     for (const [name, d] of Object.entries(map)) {
       const s = settingsOf(d);
       const key = `${prefix}${s.onDemand ? "@" : ""}${name}`;
@@ -1239,14 +1272,15 @@ function objectOptions(def: TypeDef): string {
         lazy: s.lazy,
       };
       // A field with `afterReceive` gets the sample as it arrived, in whatever encoding its sender
-      // chose, rather than a value the core decoded.
-      if (prefix === "" && def.parts.hooks[name]?.afterReceive !== undefined) field.raw = true;
+      // chose, rather than a value the core decoded. This holds at any depth: the core knows a
+      // struct's fields by their path, `jpeg/data`, and so does its struct's hook.
+      if (hooks[name]?.afterReceive !== undefined) field.raw = true;
       fields[key] = field;
       const st = structOf(d);
-      if (st !== null && !st.isFrozen) add(`${key}/`, st.fieldMap);
+      if (st !== null && !st.isFrozen) add(`${key}/`, st.fieldMap, structHooks(st));
     }
   };
-  add("", def.parts.fieldMap);
+  add("", def.parts.fieldMap, def.parts.hooks);
   const out: { [k: string]: unknown } = { fields };
   // A raw remote method reads the query's sample itself, in whatever encoding the caller chose, so
   // the core hands it over instead of decoding it as arguments.
