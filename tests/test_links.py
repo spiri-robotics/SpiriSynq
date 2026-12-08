@@ -678,10 +678,10 @@ def test_an_object_closed_here_keeps_its_values_and_its_reports(other):
 
     A copy a mirror placed in a collection keeps its values when that topic's owner goes away,
     and says nobody answers - #53a188b seen through a written entry (#23f01b4). Closing that copy
-    here leaves its fields readable too. What `synq_alive` or `synq_has_listeners()` reports for a
-    copy you closed is not pinned here: Python raises the core's `TypeError`, TypeScript answers
-    `true`, and #13d5bd1 owns that question. An object owned here reports `synq_alive` true, and
-    keeps doing so after this session closed it.
+    here leaves its fields readable, and the copy then says nobody answers: the handle is gone, so
+    nothing reaches the topic through it (#13d5bd1). `synq_has_listeners()` on a closed object stays
+    unpinned: it fails differently per binding. An object owned here reports `synq_alive` true, and
+    keeps doing so after this session closed it - that answer speaks for the topic.
     """
     camera = Camera("robot/cam5f", synq_authoritive=True, exposure=0.2)
     robot = Robot("robot/shelf5f", synq_authoritive=True)
@@ -697,6 +697,7 @@ def test_an_object_closed_here_keeps_its_values_and_its_reports(other):
 
     held.close()  # this session closes the copy it placed
     assert mirror.spares[0].exposure == 0.2  # closing stops serving, not reading
+    assert not mirror.spares[0].synq_alive  # a copy closed here answers for nothing (#13d5bd1)
 
     owned_here = Camera("robot/cam6f", synq_authoritive=True, exposure=0.8)
     assert owned_here.synq_alive  # an owner answers for itself...

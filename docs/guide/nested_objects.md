@@ -165,10 +165,11 @@ await old?.synq.close();
 Children outlive their parents. Closing `robot` leaves `robot.camera` open, and its owner keeps
 serving it.
 
-Closing an object stops its serving, not its reading. Its fields still hold their last values, and an
-object owned here goes on reporting that someone answers for it - the answer speaks for the topic, not
-for whether this session still has the object open. Asking whether anything listens to a closed object
-fails, differently in each binding today.
+Closing an object stops its serving, not its reading: its fields still hold their last values. A copy you
+closed here then reports that nobody answers for it - the handle is gone, so ask a fresh copy whether the
+topic has an owner. An object owned here goes on reporting that someone answers for it: that answer speaks
+for the topic, not for whether this session still holds the object open. Asking whether anything listens to
+a closed object fails, differently in each binding today.
 
 ## Mirrors follow links
 

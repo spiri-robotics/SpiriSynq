@@ -1064,7 +1064,9 @@ class ObjectState {
         return state.topic;
       },
       get alive() {
-        return state.owner || state.alive;
+        // An object owned here answers for its topic, closed or not. A copy this session closed
+        // reaches nothing, so it answers for nothing (#13d5bd1).
+        return state.owner || (!state.closed && state.alive);
       },
       on(field: string | Listener, cb?: Listener): () => void {
         const [set, l] = typeof field === "function" ? [state.every, field] : [state.listenersOf(field), cb!];

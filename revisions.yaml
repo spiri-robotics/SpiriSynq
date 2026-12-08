@@ -174,3 +174,10 @@ revisions:
       that names it, and only a refusal leaves a placeholder per field.
     author: Spiri Robotics
     draft: true
+  - revision: "0.23"
+    date: 2026-12-08
+    summary: >-
+      Says what a copy reports about itself once this session has closed it: nobody answers for it, while an
+      object owned here goes on answering for its topic.
+    author: Spiri Robotics
+    draft: true

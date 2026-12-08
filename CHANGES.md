@@ -185,6 +185,9 @@
   reason. The other kept the mirror, filled with class defaults - what #388893e was meant to
   prevent. Every field that holds such a link now gets its own placeholder and its own bad-data
   notice, and rebinding fills only the place that asked (#cddf760).
+- **A copy this session closed says nobody answers for it, in both bindings.** Python raised the core's
+  `TypeError` and TypeScript answered a stale `true`; both now report false, because the handle is gone.
+  Field values still read after a close, and an object owned here goes on answering for its topic (#13d5bd1).
 
 ### Improvements
 

@@ -478,9 +478,12 @@ class SyncableObject:
 
     @property
     def synq_alive(self) -> bool:
-        """Whether the owner is alive: always, on the owner itself."""
+        """Whether the owner is alive: always, on the owner itself; never on a copy closed here."""
         if self.synq_authoritive:
             return True
+        if self._synq_id is None:
+            # Closed here: the handle is gone, so this copy answers for nothing (#13d5bd1).
+            return False
         return self.synq_session.node.alive(self._synq_id)
 
     def synq_has_listeners(self, path: str | None = None) -> bool:
