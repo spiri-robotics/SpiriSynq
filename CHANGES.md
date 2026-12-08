@@ -387,6 +387,11 @@
   owner closes, the new owner's values arrive in both, they read alive again, stay the same objects,
   and receive later puts. A collection travels as one value, but each entry watches its own key
   (#cbc5049).
+- **A collection entry revived by a foreign owner is pinned in both bindings.** A list entry and a map
+  key left stale by a close each watch their own key, so an object of another type taking that topic
+  makes every entry read alive again while the values stay those of the object that closed. No notice
+  arrives, and no entry carries `rebind` - only a placeholder does (#df16478); #4f9dcbb decides what
+  a revival must check.
 
 ### Internal
 - **The prose job reads files, not the pull request's diff.** It ran Vale through an action

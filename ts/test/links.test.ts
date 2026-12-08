@@ -228,6 +228,34 @@ test("a mirror of a topic serving another type fails with the owner's reason", a
   assert.ok(why.includes("3f1c9a2e-5b7d-4e8f-a1c3-6d9b2e4f7a10"), why); // what was asked for
 });
 
+test("a collection entry reads alive again when another type takes its topic", async () => {
+  // Sharp edge, recorded: `alive` speaks for the key, and every entry watches that key itself.
+  await ask({ op: "own", type: "Battery", name: "ba1", topic: "ba1", values: { voltage: 1.9 } });
+  await ask({ op: "own", type: "Yard", name: "y8", topic: "yard8", values: { name: "eight" } });
+  await ask({ op: "set", name: "y8", field: "spares", value: [{ link: "py/ba1" }] });
+  await ask({ op: "set", name: "y8", field: "spots", value: { first: { link: "py/ba1" } } });
+  const mirror = (await Yard.mirror("py/yard8")) as any;
+  await until(() => mirror.spares[0]?.voltage === 1.9 && mirror.spots.first?.voltage === 1.9, 20000);
+  const bad: [string, string][] = [];
+  mirror.synq.onBadData((path: string, reason: string) => bad.push([path, reason]));
+
+  await ask({ op: "close", name: "ba1" });
+  await until(() => !mirror.spares[0].synq.alive && !mirror.spots.first.synq.alive, 20000);
+  assert.equal(mirror.spares[0].voltage, 1.9);
+  assert.equal(mirror.spots.first.voltage, 1.9);
+
+  // A foreign holder takes that topic: liveliness returns for the key, and both entries follow it.
+  await ask({ op: "own", type: "Twin", name: "tw11", topic: "ba1", values: { label: "eight" } });
+  await until(() => mirror.spares[0].synq.alive && mirror.spots.first.synq.alive, 8000); // #4f9dcbb
+  for (const entry of [mirror.spares[0], mirror.spots.first]) {
+    assert.equal(entry.voltage, 1.9); // still the values of a Battery that closed
+    assert.equal(typeof entry.rebind, "undefined"); // only a placeholder can be rebound
+  }
+  await new Promise((r) => setTimeout(r, 1000));
+  assert.deepEqual(bad, [], JSON.stringify(bad)); // nothing fetched, so nothing to report (#df16478)
+  await close(mirror);
+});
+
 test("a collection entry adopts a new owner of its own type", async () => {
   // One Battery topic linked from Yard.spares[0] and from Yard.spots.first, then taken over.
   await ask({ op: "own", type: "Battery", name: "ba8", topic: "ba8", values: { voltage: 1.5 } });

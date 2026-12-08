@@ -470,3 +470,42 @@ def test_a_collection_entry_adopts_a_new_owner_of_its_own_type(other):
     fresh.close()
     robot.close()
     mirror.close()
+
+
+def test_a_collection_entry_reads_alive_again_when_another_type_takes_its_topic(other):
+    """Sharp edge, recorded: each entry's `synq_alive` speaks for its key, not for what it copied.
+
+    A list entry and a map key follow one topic; closing the owner leaves both stale at 0.4
+    (#53a188b). When a `Tripod` takes that topic, liveliness returns for the key, so both entries
+    read alive again while still holding the closed object's values, and neither has a `rebind`:
+    only a placeholder gets one. Nothing is fetched, and nothing is reported. This pins today's
+    semantics - #4f9dcbb decides whether a revival must be checked by type - and sits beside
+    #3b70cbf, which records the same for a plain field. TypeScript reads the same way.
+    """
+    camera = Camera("robot/cam1", synq_authoritive=True, exposure=0.4)
+    robot = Robot("robot/shelf1", synq_authoritive=True)
+    robot.spares = [Link("host/robot/cam1")]
+    robot.cameras = {"front": Link("host/robot/cam1")}
+    mirror = Robot.from_topic("host/robot/shelf1", session=other)
+    wait_for(lambda: getattr(mirror.spares[0], "exposure", None) == 0.4)
+    wait_for(lambda: getattr(mirror.cameras["front"], "exposure", None) == 0.4)
+    bad: list[tuple[str, str]] = []
+    mirror.synq_signal_bad_data.connect(lambda path, reason: bad.append((path, reason)))
+
+    camera.close()
+    wait_for(lambda: not mirror.spares[0].synq_alive and not mirror.cameras["front"].synq_alive)
+
+    tripod = Tripod("robot/cam1", synq_authoritive=True, legs=4)
+    # Each entry watches its own key, so one foreign holder revives both of them.
+    wait_for(lambda: mirror.spares[0].synq_alive and mirror.cameras["front"].synq_alive)
+    for entry in (mirror.spares[0], mirror.cameras["front"]):
+        assert isinstance(entry, Camera), type(entry)
+        assert entry.exposure == 0.4  # the values of an object that closed
+        assert not hasattr(entry, "rebind")  # only a placeholder can be rebound
+
+    with pytest.raises(AssertionError):  # nothing was fetched, so there is nothing to report
+        wait_for(lambda: len(bad) > 0, 1.0)
+
+    tripod.close()
+    robot.close()
+    mirror.close()
