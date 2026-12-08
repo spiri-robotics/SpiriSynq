@@ -49,7 +49,11 @@ def pytest_sessionfinish(session, exitstatus):
 
 
 def wait_for(predicate, timeout: float = 5.0) -> None:
-    """Poll `predicate` until it's true; fail the test if it isn't in time."""
+    """Poll `predicate` until it's true; fail the test if it isn't in time.
+
+    Discovery needs this too: a freshly created owner answers a `list_topics` query only once its
+    queryable is known, so reading it once without polling flakes under load (#5f68e35).
+    """
     deadline = time.monotonic() + timeout
     while not predicate():
         assert time.monotonic() < deadline, "timed out"

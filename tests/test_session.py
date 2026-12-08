@@ -22,6 +22,13 @@ class Counter(SyncableObject):
 def test_list_topics_finds_objects(session, other):
     first = Counter("counter", synq_authoritive=True)
     second = Counter("fleet/counter", synq_authoritive=True)
+
+    # Discovery is a query the owners answer, so it needs a moment to find them: reading once here
+    # passed only when nothing else was running (#5f68e35). Poll first, then read for the answers.
+    def seen() -> set[str]:
+        return {m["topic"] for m in other.list_topics(Counter)}
+
+    wait_for(lambda: {"host/counter", "host/fleet/counter"} <= seen())
     found = {m["topic"]: m for m in other.list_topics(Counter)}
     assert set(found) >= {"host/counter", "host/fleet/counter"}
     meta = found["host/counter"]

@@ -447,6 +447,10 @@
   `Type.mirror` both name the type refusal for a topic an object of another type has taken (#4f9dcbb).
 - **Rebinding separate fields that name one topic is pinned in both bindings**, with the second rebind adding
   no copy and one subscription serving every place that names the topic (#6833514).
+- **Discovery is polled, not read once.** `tests/test_session.py::test_list_topics_finds_objects` asked
+  `list_topics` the moment its owners existed and passed only when nothing else ran; under two concurrent
+  pytest processes it found no topics. It now waits for both topics to appear, which is what
+  `tests/conftest.py::wait_for` says discovery needs (#5f68e35).
 
 ### Internal
 - **The prose job reads files, not the pull request's diff.** It ran Vale through an action
