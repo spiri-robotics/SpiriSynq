@@ -364,8 +364,9 @@ def test_a_kept_copy_reads_alive_again_when_another_type_takes_the_topic(other):
     The followed owner closes, and the field keeps its copy with its last value (#53a188b). An
     object of another type then takes that topic: liveliness for the key comes back, and the
     stale copy reads alive again. Nothing is fetched, no notice arrives, and a live mirror has
-    no `rebind` to reach the new object. This pins today's semantics - #4f9dcbb decides whether
-    a revival must be checked by type. TypeScript reads the same way, pinned in its links tests.
+    no `rebind` to reach the new object: `alive` speaks for the key, and #4f9dcbb settled that as
+    its meaning. Asking again is how a reader picks the new holder up - `from_topic` names the type
+    refusal. TypeScript reads the same way, pinned in its links tests.
     """
     camera = Camera("robot/cam4", synq_authoritive=True, exposure=0.3)
     robot = Robot("robot/shelf4", synq_authoritive=True)
@@ -386,6 +387,10 @@ def test_a_kept_copy_reads_alive_again_when_another_type_takes_the_topic(other):
 
     with pytest.raises(AssertionError):  # nothing was fetched, so there is nothing to report
         wait_for(lambda: len(bad) > 0, 1.0)
+
+    # A live copy has no `rebind`, so ask again: the fetch names the type it wants (#4f9dcbb).
+    with pytest.raises(TimeoutError, match="wrong type"):
+        Camera.from_topic("host/robot/cam4", session=other, timeout=1.0)
 
     tripod.close()
     robot.close()

@@ -537,6 +537,9 @@ test("a kept copy reads alive again when another type takes its topic", async ()
   assert.equal(mirror.device.voltage, 1.7); // still the values of an object that closed
   await new Promise((r) => setTimeout(r, 1000));
   assert.deepEqual(bad, [], JSON.stringify(bad)); // nothing fetched, so nothing to report (#3b70cbf)
+
+  // A live copy has no `rebind`, so a reader asks again: the fetch names the type it wants (#4f9dcbb).
+  await assert.rejects(() => Cell.mirror("py/ba4"), /wrong type/);
   await close(mirror);
 });
 

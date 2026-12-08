@@ -264,6 +264,10 @@
 - **The guide says what a followed link holds when its target goes away.** The field keeps the
   mirror and the values it last had, the copy reports that nobody answers for that object, and
   nothing fetches the state again by itself (#53a188b).
+- **The guide says what `alive` answers about.** It speaks for the topic key, not for the copy: an
+  object of another type can revive it while the values stay those of an object that closed, and only a
+  placeholder has `rebind`. Asking again is the supported way to reach whatever holds the topic now
+  (#4f9dcbb).
 
 ### Tests
 
@@ -435,6 +439,8 @@
   one topic hold the same mirror, and one owner put reaches them all; only a refusal leaves each field its own
   placeholder. The guide's sharing sentence now says that (#dc046ec), and #6833514 records what rebinding two
   such fields does in each binding.
+- **The revived-copy pins now assert the answer to asking again.** Python's `from_topic` and TypeScript's
+  `Type.mirror` both name the type refusal for a topic an object of another type has taken (#4f9dcbb).
 
 ### Internal
 - **The prose job reads files, not the pull request's diff.** It ran Vale through an action

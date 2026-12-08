@@ -181,3 +181,10 @@ revisions:
       object owned here goes on answering for its topic.
     author: Spiri Robotics
     draft: true
+  - revision: "0.24"
+    date: 2026-12-08
+    summary: >-
+      Says that `alive` answers for the topic key rather than for the copy, and that asking again - a new
+      mirror or a resolved link - is how to reach an object that took the topic.
+    author: Spiri Robotics
+    draft: true

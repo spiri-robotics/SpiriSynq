@@ -318,3 +318,10 @@ A link that was followed, and whose target then goes away, is a different case. 
 mirror and the values it last had, and the copy reports that nobody answers for that object any more.
 Nothing fetches the state again for you: ask the mirror whether its owner is still there before you
 read past it.
+
+What that question answers is about the topic, not about your copy. `alive` (`synq_alive` in Python,
+`synq.alive` in TypeScript) says that something holds the key. An object of another type can take a topic
+you kept a copy of, and `alive` comes back while the values stay those of the object that closed. A live
+copy has no `rebind`: only a placeholder does. To reach whatever is at the topic now, ask for it - open a
+mirror or resolve the link again. The fetch names the type it wants, so an object of another type refuses
+and says so.
