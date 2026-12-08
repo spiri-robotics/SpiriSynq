@@ -167,3 +167,10 @@ revisions:
       placeholder while separate fields get one each.
     author: Spiri Robotics
     draft: true
+  - revision: "0.22"
+    date: 2026-12-08
+    summary: >-
+      Corrects how one topic named by several fields is shared: a followed topic gives one mirror to every place
+      that names it, and only a refusal leaves a placeholder per field.
+    author: Spiri Robotics
+    draft: true

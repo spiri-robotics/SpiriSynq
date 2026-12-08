@@ -306,11 +306,12 @@ opening may reach nobody: the link is followed before the copy can take a listen
 Rebinding tries the fetch again, and the failure gives the same reason - it names the type the topic
 serves and the type the field wants.
 
-Two fields can name one topic, and one list or map can hold two links to it. SpiriSynq fetches that
-state once per field, so each field gets a placeholder of its own, while the entries inside one field
-share theirs. One failure is therefore bad data at every field path that holds such a link, not only
-at the first, and each notice names that field. Rebinding fills the field that asked, every entry of
-it at once: rebind each field you want filled.
+Two fields can name one topic, and one list or map can hold two links to it. When the state arrives,
+every place naming that topic holds the same mirror: three fields pointing at one camera give a copy of
+`Robot` one mirror of that camera, not three. A refusal is different. Each field gets a placeholder of
+its own, while two entries inside one field share theirs. One failure is therefore bad data at every
+field path that holds such a link, not only at the first, and each notice names that field. Rebinding
+fills the field that asked, every entry of that field at once: rebind each field you want filled.
 
 A link that was followed, and whose target then goes away, is a different case. The field keeps the
 mirror and the values it last had, and the copy reports that nobody answers for that object any more.

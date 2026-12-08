@@ -127,6 +127,25 @@ test("an owner's link field takes an object, a Link or nothing, and Python reads
   await close(yard, b1, b2, mirrored);
 });
 
+test("several fields naming one topic hold one shared mirror", async () => {
+  // Python pins this shape in `tests/test_links.py::test_a_mirror_follows_links`; TypeScript had no pin
+  // for it (#dc046ec). One state fetch per topic per copy, so every field pointing at that topic ends up
+  // with the same mirror - and one owner put reaches all of them.
+  const cell = await Cell.own("./nodup5d", { voltage: 3.9 }); // live before the owner writes the links
+  const yard = await Yard.own("./yard5d", { name: "share" });
+  (yard as any).device = new Link("ts/nodup5d");
+  (yard as any).spots = { a: new Link("ts/nodup5d") };
+  const copy = (await Yard.mirror("ts/yard5d")) as any;
+  await until(() => copy.device?.voltage === 3.9 && copy.spots?.a?.voltage === 3.9, 15000);
+  assert.ok(copy.device === copy.spots.a, "one topic should give one mirror, however many fields name it");
+
+  cell.voltage = 4.2; // the shared mirror is subscribed once, not once per field
+  await until(() => copy.spots?.a?.voltage === 4.2, 10000);
+  assert.equal(copy.device.voltage, 4.2);
+
+  await close(yard, copy, cell);
+});
+
 test("two map entries naming one topic share a placeholder, and one rebind fills both", async () => {
   // #adfde90 pinned this shape for list entries; the map form is what a keyed registry writes
   // (#4b5bf4a). One state fetch per topic per field, so one placeholder stands in for both keys.

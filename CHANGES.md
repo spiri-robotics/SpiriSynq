@@ -428,6 +428,10 @@
   placeholder, and rebinding one fills both at once, as two entries of one list already did (#adfde90). The
   guide now says a list or map can hold two links to one topic, and that the entries inside one field share
   their placeholder while separate fields get one each (#4b5bf4a).
+- **A followed topic named by several fields is one shared mirror, pinned in TypeScript too.** Three places naming
+  one topic hold the same mirror, and one owner put reaches them all; only a refusal leaves each field its own
+  placeholder. The guide's sharing sentence now says that (#dc046ec), and #6833514 records what rebinding two
+  such fields does in each binding.
 
 ### Internal
 - **The prose job reads files, not the pull request's diff.** It ran Vale through an action
