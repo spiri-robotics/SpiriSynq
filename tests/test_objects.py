@@ -183,6 +183,30 @@ class Quiet(SyncableObject):
     setting_ignore_incoming = True
 
 
+def test_a_mirror_cannot_ask_who_listens(other):
+    """A mirror is refused: listeners are the owner's publishers (#5987683)."""
+    battery = Battery("battery4h", synq_authoritive=True, voltage=2.1)
+    mirror = Battery.from_topic("host/battery4h", session=other)
+    wait_for(lambda: battery.synq_has_listeners())
+    with pytest.raises(_core.SynqError, match="only an authoritative object can do this"):
+        mirror.synq_has_listeners()
+    battery.close()
+
+
+def test_asking_a_closed_object_about_listeners_fails(other):
+    """A closed handle answers nothing about itself. Pin only that it fails: which error is
+    #d50ea77's (#5987683)."""
+    battery = Battery("battery4i", synq_authoritive=True, voltage=2.2)
+    mirror = Battery.from_topic("host/battery4i", session=other)
+    wait_for(lambda: battery.synq_has_listeners())
+    battery.close()
+    with pytest.raises(Exception):  # noqa: B017, PT011 - the type is not pinned yet (#d50ea77)
+        battery.synq_has_listeners()
+    mirror.close()
+    with pytest.raises(Exception):  # noqa: B017, PT011
+        mirror.synq_has_listeners()
+
+
 def test_ignored_writes_and_lazy_fields(other):
     quiet = Quiet("quiet", synq_authoritive=True)
     assert not quiet.synq_has_listeners("reading")

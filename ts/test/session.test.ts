@@ -421,6 +421,26 @@ test("a TypeScript owner publishes an on-demand field only to whoever subscribed
   await s.synq.close();
 });
 
+test("hasListeners is the owner's question, and a closed handle answers nothing", async () => {
+  const s = await Streamer.own("./nolisten", { batch: 3, frame: "one" });
+  await ask({ op: "mirror", type: "Streamer", name: "nl1", topic: "ts/nolisten" });
+  // `batch` is an ordinary field, so a mirror already listens to it; `frame` is on demand and takes a
+  // subscribe of its own, which this test does not want.
+  const m = await Streamer.mirror("ts/nolisten");
+  await until(() => s.synq.hasListeners("batch"));
+
+  // A mirror cannot ask who listens. The refusal is the core's, so both bindings say it the same way
+  // (#5987683).
+  assert.throws(() => (m as any).synq.hasListeners("batch"), /only an authoritative object can do this/);
+
+  // A closed handle fails when asked about itself, in whichever way the binding chooses: which error a
+  // user should get is #d50ea77's to decide (#5987683).
+  await m.synq.close();
+  assert.throws(() => (m as any).synq.hasListeners("batch"));
+  await s.synq.close();
+  assert.throws(() => (s as any).synq.hasListeners("batch"));
+});
+
 test("an ordinary field takes no subscribe, and an owner asks for none", async () => {
   await ask({ op: "own", type: "Streamer", name: "s2", topic: "./s2", values: { batch: 7 } });
   const m = await Streamer.mirror("py/s2");

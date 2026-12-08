@@ -451,6 +451,10 @@
   `list_topics` the moment its owners existed and passed only when nothing else ran; under two concurrent
   pytest processes it found no topics. It now waits for both topics to appear, which is what
   `tests/conftest.py::wait_for` says discovery needs (#5f68e35).
+- **`has_listeners` is the owner's question, and a closed handle answers nothing.** Python pins that a mirror
+  is refused with the core's own words ("only an authoritative object can do this"), and that asking a closed
+  owner or copy fails; TypeScript pins the same two cases. Neither test names the exception type, because which
+  error a closed object gives is #d50ea77's to decide (#5987683).
 
 ### Internal
 - **The prose job reads files, not the pull request's diff.** It ran Vale through an action
