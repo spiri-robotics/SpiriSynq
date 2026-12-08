@@ -228,6 +228,35 @@ test("a mirror of a topic serving another type fails with the owner's reason", a
   assert.ok(why.includes("3f1c9a2e-5b7d-4e8f-a1c3-6d9b2e4f7a10"), why); // what was asked for
 });
 
+test("a collection entry adopts a new owner of its own type", async () => {
+  // One Battery topic linked from Yard.spares[0] and from Yard.spots.first, then taken over.
+  await ask({ op: "own", type: "Battery", name: "ba8", topic: "ba8", values: { voltage: 1.5 } });
+  await ask({ op: "own", type: "Yard", name: "y7", topic: "yard7", values: { name: "seven" } });
+  await ask({ op: "set", name: "y7", field: "spares", value: [{ link: "py/ba8" }] });
+  await ask({ op: "set", name: "y7", field: "spots", value: { first: { link: "py/ba8" } } });
+  const mirror = (await Yard.mirror("py/yard7")) as any;
+  await until(() => mirror.spares[0]?.voltage === 1.5 && mirror.spots.first?.voltage === 1.5, 20000);
+  const bad: [string, string][] = [];
+  mirror.synq.onBadData((path: string, reason: string) => bad.push([path, reason]));
+
+  await ask({ op: "close", name: "ba8" });
+  // Each entry watches its own key, so each says it is stale (#53a188b at collection depth).
+  await until(() => !mirror.spares[0].synq.alive && !mirror.spots.first.synq.alive, 20000);
+  assert.equal(mirror.spares[0].voltage, 1.5);
+  assert.equal(mirror.spots.first.voltage, 1.5);
+
+  await ask({ op: "own", type: "Battery", name: "ba8b", topic: "ba8", values: { voltage: 2.6 } });
+  await until(() => mirror.spares[0]?.voltage === 2.6, 5000); // both entries take the new owner
+  await until(() => mirror.spots.first?.voltage === 2.6, 5000);
+  assert.equal(mirror.spares[0].synq.alive, true);
+  assert.equal(mirror.spots.first.synq.alive, true);
+
+  await ask({ op: "set", name: "ba8b", field: "voltage", value: 3.0 });
+  await until(() => mirror.spares[0]?.voltage === 3.0 && mirror.spots.first?.voltage === 3.0, 5000);
+  assert.deepEqual(bad, [], JSON.stringify(bad)); // a takeover is not bad data (#cbc5049)
+  await close(mirror);
+});
+
 test("an orphaned copy adopts a new owner of its own type", async () => {
   // The Battery at py/ba3 closed and left the copy stale; another Battery takes that same topic.
   await ask({ op: "own", type: "Battery", name: "ba3", topic: "ba3", values: { voltage: 1.2 } });

@@ -382,6 +382,11 @@
   mirror already has: its values arrive, `synq_alive`/`synq.alive` returns, later puts keep coming,
   and nothing is reported. A restarted device therefore carries on through an existing mirror
   (#7ac6839); a new holder of another type does none of this, which stays on #4f9dcbb.
+- **A collection entry taken over by a new owner of its own type is pinned in both bindings.** A list
+  entry and a map key that link one topic each keep their own copy across a takeover: after the first
+  owner closes, the new owner's values arrive in both, they read alive again, stay the same objects,
+  and receive later puts. A collection travels as one value, but each entry watches its own key
+  (#cbc5049).
 
 ### Internal
 - **The prose job reads files, not the pull request's diff.** It ran Vale through an action

@@ -426,3 +426,47 @@ def test_an_orphaned_copy_adopts_a_new_owner_of_its_own_type(other):
     fresh.close()
     robot.close()
     mirror.close()
+
+
+def test_a_collection_entry_adopts_a_new_owner_of_its_own_type(other):
+    """A list entry or a map key keeps following its topic across a takeover, like a plain field.
+
+    One topic is linked from `spares[0]` and from `cameras["front"]`. Closing that owner leaves both
+    entries stale, each with its last value (#53a188b). A new `Camera` at the same topic then writes
+    into the copies the collections already hold: both read 0.8, report themselves alive, stay the
+    very objects they were, and receive a later put (#7ac6839's shape, one level deeper: #cbc5049).
+    Nothing reports a takeover. TypeScript matches, pinned in its links tests.
+    """
+    camera = Camera("robot/cam2", synq_authoritive=True, exposure=0.4)
+    robot = Robot("robot/shelf2", synq_authoritive=True)
+    robot.spares = [Link("host/robot/cam2")]
+    robot.cameras = {"front": Link("host/robot/cam2")}
+    mirror = Robot.from_topic("host/robot/shelf2", session=other)
+    wait_for(lambda: getattr(mirror.spares[0], "exposure", None) == 0.4)
+    wait_for(lambda: getattr(mirror.cameras["front"], "exposure", None) == 0.4)
+    in_list = mirror.spares[0]
+    in_map = mirror.cameras["front"]
+    bad: list[tuple[str, str]] = []
+    mirror.synq_signal_bad_data.connect(lambda path, reason: bad.append((path, reason)))
+
+    camera.close()
+    # Both entries go stale: a collection travels as one value, but each entry watches its own key.
+    wait_for(lambda: not mirror.spares[0].synq_alive and not mirror.cameras["front"].synq_alive)
+    assert (mirror.spares[0].exposure, mirror.cameras["front"].exposure) == (0.4, 0.4)
+
+    fresh = Camera("robot/cam2", synq_authoritive=True, exposure=0.8)
+    wait_for(lambda: mirror.spares[0].exposure == 0.8)  # the list entry follows the new owner
+    wait_for(lambda: mirror.cameras["front"].exposure == 0.8)  # and so does the map key
+    assert mirror.spares[0].synq_alive and mirror.cameras["front"].synq_alive
+    assert mirror.spares[0] is in_list  # the copy the collection held, not a replacement
+    assert mirror.cameras["front"] is in_map
+
+    fresh.exposure = 1.2
+    wait_for(lambda: mirror.spares[0].exposure == 1.2 and mirror.cameras["front"].exposure == 1.2)
+
+    with pytest.raises(AssertionError):  # a takeover is not bad data: nothing to report
+        wait_for(lambda: len(bad) > 0, 1.0)
+
+    fresh.close()
+    robot.close()
+    mirror.close()
