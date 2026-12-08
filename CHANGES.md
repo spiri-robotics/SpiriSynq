@@ -405,6 +405,11 @@
   entry carries no state on the writing side and stays a link, the owner stores it as written, and
   only a mirror opened afterward follows it and fetches the target's values: a collection is not
   special where a write starts (#6880f97). The guide now says this where collections are described.
+- **A mirror that writes an object keeps that object in its own field, live, in both bindings.** A
+  further put from wherever that object is owned reaches the entry that was written, whether the
+  object is a mirror of one owned elsewhere or one owned where the mirror lives, in a list or a map.
+  The wire form stays a link, and a mirror opened later follows it (#8f8fdcd). This is how an object
+  write differs from a link write, which leaves an inert link behind (#1d8222c).
 
 ### Internal
 - **The prose job reads files, not the pull request's diff.** It ran Vale through an action

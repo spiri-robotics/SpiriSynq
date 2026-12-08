@@ -619,3 +619,55 @@ def test_a_mirror_that_writes_an_entry_keeps_the_link_in_the_collection(other, o
     mirror.close()
     robot.close()
     camera.close()
+
+
+def test_a_mirror_that_writes_an_object_keeps_that_object(other, open_session):
+    """A mirror that writes an object keeps that very object in its own field, and it stays live.
+
+    A link written by a mirror stays an inert `Link` (#1d8222c). An object is different: the copy
+    you handed over keeps working, so a further put from wherever that object is owned reaches the
+    entry you wrote (#8f8fdcd). It works for a mirror of an object owned elsewhere and for one
+    owned here, in a list and in a map. On the wire every one of them is still a link, so a mirror
+    opened later follows the entry too. TypeScript matches, pinned in its links tests.
+    """
+    camera = Camera("robot/cam2d", synq_authoritive=True, exposure=0.2)
+    robot = Robot("robot/shelf2d", synq_authoritive=True)
+    mirror = Robot.from_topic("host/robot/shelf2d", session=other)
+
+    held = Camera.from_topic("host/robot/cam2d", session=other)  # a mirror, placed into a list
+    wait_for(lambda: getattr(held, "exposure", None) == 0.2)
+    mirror.spares = [held]
+    assert mirror.spares[0] is held  # the entry is that object, not a link standing in for it
+    assert mirror.spares[0].exposure == 0.2
+    wait_for(lambda: robot.spares == [Link("host/robot/cam2d")])  # published as a link, as always
+
+    camera.exposure = 0.45  # the owner of that object puts again
+    wait_for(lambda: mirror.spares[0].exposure == 0.45)  # and the entry you wrote follows it
+
+    with other.as_default():  # an object owned where the mirror lives, placed into a map
+        built = Camera("robot/newcam2d", synq_authoritive=True, exposure=1.25)
+    mirror.cameras = {"new": built}
+    assert mirror.cameras["new"] is built
+    # Name the topic by its end: the base topic belongs to the session that owns the object.
+    wait_for(lambda: isinstance(robot.cameras.get("new"), Link))
+    assert robot.cameras["new"].topic.endswith("robot/newcam2d"), robot.cameras
+
+    built.exposure = 1.5
+    wait_for(lambda: mirror.cameras["new"].exposure == 1.5)
+
+    third = open_session()
+    fresh = Robot.from_topic("host/robot/shelf2d", session=third)
+    # A later mirror follows both entries and reaches their state (#53a188b's value gate).
+    wait_for(
+        lambda: (
+            getattr(fresh.spares[0], "exposure", None) == 0.45
+            and getattr(fresh.cameras["new"], "exposure", None) == 1.5
+        )
+    )
+
+    fresh.close()
+    held.close()
+    built.close()
+    mirror.close()
+    robot.close()
+    camera.close()

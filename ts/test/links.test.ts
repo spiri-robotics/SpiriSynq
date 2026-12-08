@@ -127,6 +127,44 @@ test("an owner's link field takes an object, a Link or nothing, and Python reads
   await close(yard, b1, b2, mirrored);
 });
 
+test("a mirror that writes an object keeps that object", async () => {
+  // A link a mirror writes stays inert (#1d8222c); an object keeps being that object, live.
+  await ask({ op: "own", type: "Battery", name: "bd1", topic: "bd1", values: { voltage: 5.2 } });
+  await ask({ op: "own", type: "Yard", name: "yd", topic: "yardd", values: { name: "obj" } });
+  const mirror = (await Yard.mirror("py/yardd")) as any;
+
+  const owned = await Cell.own("./bdlocal", { voltage: 1.5 }); // owned here, placed into a list
+  mirror.spares = [owned];
+  assert.ok(mirror.spares[0] === owned, "the entry should be the object itself");
+  assert.equal(mirror.spares[0].voltage, 1.5); // it carries state at once, unlike a written Link
+
+  owned.voltage = 2.75; // this session owns that object, so a put here reaches the entry
+  await until(() => mirror.spares[0]?.voltage === 2.75, 6000); // #8f8fdcd: the entry stays live
+
+  const mirrored = await Cell.mirror("py/bd1"); // owned in Python, placed into a map
+  mirror.spots = { one: mirrored };
+  assert.ok(mirror.spots.one === mirrored, "the map entry should be the object itself");
+  assert.equal(mirror.spots.one.voltage, 5.2);
+
+  // Poll the owner's value: reading once right after a write can land before the patch (#8f8fdcd).
+  const untilValue = async (field: string, want: unknown) => {
+    let got: unknown = null;
+    for (let i = 0; i < 20; i++) {
+      got = await ask({ op: "get", name: "yd", field }, "value");
+      if (JSON.stringify(got) === JSON.stringify(want)) return got;
+      await new Promise((r) => setTimeout(r, 300));
+    }
+    return got; // the assertion below reports what the owner really holds
+  };
+  assert.deepEqual(await untilValue("spares", [{ link: "ts/bdlocal" }]), [{ link: "ts/bdlocal" }]);
+  assert.deepEqual(await untilValue("spots", { one: { link: "py/bd1" } }), { one: { link: "py/bd1" } });
+
+  const later = (await Yard.mirror("py/yardd")) as any;
+  await until(() => later.spares[0]?.voltage === 2.75 && later.spots?.one?.voltage === 5.2, 8000);
+  assert.ok(!(later.spares[0] instanceof Link), later.spares[0]?.constructor?.name);
+  await close(mirror, later, owned, mirrored);
+});
+
 test("a mirror that writes an entry keeps the Link in the collection", async () => {
   // A written entry is not followed on the writing side, exactly as a single link field is not.
   await ask({ op: "own", type: "Battery", name: "ba2", topic: "ba2", values: { voltage: 4.1 } });

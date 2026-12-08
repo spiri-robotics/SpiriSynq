@@ -139,3 +139,10 @@ revisions:
       opened afterward follows it.
     author: Spiri Robotics
     draft: true
+  - revision: "0.18"
+    date: 2026-12-08
+    summary: >-
+      Says that an object written into a field stays that object in your own copy and goes on following
+      its changes, while a link you write stays a link.
+    author: Spiri Robotics
+    draft: true

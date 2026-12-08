@@ -131,6 +131,10 @@ A mirror accepts these writes too, and its own field then keeps the link you gav
 happens when a copy reads state, not where a write starts. To work with the target in the process
 that wrote the link, open a copy of that topic there.
 
+An object you write is different: your own copy keeps the object itself, and it goes on following
+every change to it. A link stays a link. So hand a field an object when you want to keep using it
+where you wrote it, and a link when you only want to name the topic.
+
 ## Reassigning and closing
 
 Assigning a new value to the field replaces the old one. The field no longer holds the old
