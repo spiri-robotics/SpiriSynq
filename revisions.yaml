@@ -132,3 +132,10 @@ revisions:
       copy reads state - so open that topic where you want the object.
     author: Spiri Robotics
     draft: true
+  - revision: "0.17"
+    date: 2026-12-08
+    summary: >-
+      Says that an entry written from a mirror into a list or map keeps that link too, and only a mirror
+      opened afterward follows it.
+    author: Spiri Robotics
+    draft: true

@@ -587,3 +587,35 @@ def test_a_mirror_that_writes_a_good_link_keeps_the_link_itself(other, open_sess
     mirror.close()
     robot.close()
     camera.close()
+
+
+def test_a_mirror_that_writes_an_entry_keeps_the_link_in_the_collection(other, open_session):
+    """A written collection entry stays a `Link` in the copy that wrote it, as a plain field does.
+
+    A mirror puts one link into `spares`. The entry is that same `Link` after a quiet window and
+    carries no state: following happens when a copy reads state, and nothing reads state on the side
+    that wrote (#1d8222c's shape one level deeper, #6880f97). The owner stores `[Link(...)]`, so the
+    link is published as written. A mirror opened later follows the entry and reaches the target's
+    state - gated on the value, never on the class (#53a188b's trap). TypeScript matches.
+    """
+    camera = Camera("robot/cam6", synq_authoritive=True, exposure=0.5)
+    robot = Robot("robot/shelf6", synq_authoritive=True)
+    mirror = Robot.from_topic("host/robot/shelf6", session=other)
+
+    mirror.spares = [Link("host/robot/cam6")]
+    assert isinstance(mirror.spares[0], Link), type(mirror.spares[0])
+    with pytest.raises(AssertionError):  # no follow is coming on the side that wrote it
+        wait_for(lambda: getattr(mirror.spares[0], "exposure", None) is not None, 1.0)
+    assert mirror.spares == [Link("host/robot/cam6")]
+
+    wait_for(lambda: robot.spares == [Link("host/robot/cam6")])  # published as a link, as written
+
+    third = open_session()
+    fresh = Robot.from_topic("host/robot/shelf6", session=third)
+    # A mirror opened later does follow this entry, and fetches its state.
+    wait_for(lambda: len(fresh.spares) == 1 and getattr(fresh.spares[0], "exposure", None) == 0.5)
+
+    fresh.close()
+    mirror.close()
+    robot.close()
+    camera.close()

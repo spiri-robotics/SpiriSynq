@@ -246,6 +246,9 @@ export const Fleet = synq
 
 On the wire, `robots` is a mapping from names to links. A mirror of the fleet follows each link.
 
+Writing an entry from a mirror behaves the same way as writing one field: that copy keeps the link
+you gave it, and only a mirror opened afterward follows it.
+
 ## When a link can't be followed
 
 - **The target has the wrong type.** A link to something that isn't a `Camera` in a

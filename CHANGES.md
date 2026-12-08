@@ -401,6 +401,10 @@
   the owner and is stored there as a link; nothing on the writing side follows it, so the field stays
   a plain link until the writer opens the target. A mirror opened later does follow and fetches the
   state. The guide now says this in its own words (#1d8222c).
+- **A mirror that writes an entry into a collection keeps the `Link` there, in both bindings.** The
+  entry carries no state on the writing side and stays a link, the owner stores it as written, and
+  only a mirror opened afterward follows it and fetches the target's values: a collection is not
+  special where a write starts (#6880f97). The guide now says this where collections are described.
 
 ### Internal
 - **The prose job reads files, not the pull request's diff.** It ran Vale through an action

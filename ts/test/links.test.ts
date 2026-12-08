@@ -127,6 +127,29 @@ test("an owner's link field takes an object, a Link or nothing, and Python reads
   await close(yard, b1, b2, mirrored);
 });
 
+test("a mirror that writes an entry keeps the Link in the collection", async () => {
+  // A written entry is not followed on the writing side, exactly as a single link field is not.
+  await ask({ op: "own", type: "Battery", name: "ba2", topic: "ba2", values: { voltage: 4.1 } });
+  await ask({ op: "own", type: "Yard", name: "yb", topic: "yardb", values: { name: "col" } });
+  const mirror = (await Yard.mirror("py/yardb")) as any;
+  (mirror as any).spares = [new Link("py/ba2")];
+  assert.ok(mirror.spares[0] instanceof Link, mirror.spares[0]?.constructor?.name);
+  assert.equal(mirror.spares[0].topic, "py/ba2");
+
+  await new Promise((r) => setTimeout(r, 1500)); // no follow is coming on this side (#6880f97)
+  const written: { topic?: string; voltage?: number } = mirror.spares[0]; // still the link, not state
+  assert.ok(mirror.spares[0] instanceof Link, mirror.spares[0]?.constructor?.name);
+  assert.equal(written.topic, "py/ba2");
+  assert.equal(written.voltage, undefined);
+  const atOwner = await ask({ op: "get", name: "yb", field: "spares" }, "value");
+  assert.deepEqual(atOwner, [{ link: "py/ba2" }], JSON.stringify(atOwner)); // published as written
+
+  const later = (await Yard.mirror("py/yardb")) as any;
+  await until(() => later.spares[0]?.voltage === 4.1, 8000); // a mirror opened later follows the entry
+  assert.ok(!(later.spares[0] instanceof Link), later.spares[0]?.constructor?.name);
+  await close(mirror, later);
+});
+
 test("a mirror that writes a good link keeps the Link itself", async () => {
   // The target is alive and of the right type, and following still happens on the fetch side only.
   await ask({ op: "own", type: "Battery", name: "ba0", topic: "ba0", values: { voltage: 3.4 } });
