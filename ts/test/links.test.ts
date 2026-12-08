@@ -127,6 +127,27 @@ test("an owner's link field takes an object, a Link or nothing, and Python reads
   await close(yard, b1, b2, mirrored);
 });
 
+test("a mirror that writes a good link keeps the Link itself", async () => {
+  // The target is alive and of the right type, and following still happens on the fetch side only.
+  await ask({ op: "own", type: "Battery", name: "ba0", topic: "ba0", values: { voltage: 3.4 } });
+  await ask({ op: "own", type: "Yard", name: "ya", topic: "yarda", values: { name: "good" } });
+  const mirror = (await Yard.mirror("py/yarda")) as any;
+  (mirror as any).device = new Link("py/ba0");
+  assert.ok(mirror.device instanceof Link, mirror.device?.constructor?.name);
+  assert.equal(mirror.device.topic, "py/ba0");
+
+  await new Promise((r) => setTimeout(r, 1500)); // nothing follows a write on the writing side
+  assert.ok(mirror.device instanceof Link, mirror.device?.constructor?.name);
+  assert.equal(mirror.device.voltage, undefined); // #1d8222c: the writer holds the link, not an object
+  const atOwner = await ask({ op: "get", name: "ya", field: "device" }, "value");
+  assert.deepEqual(atOwner, { link: "py/ba0" }, JSON.stringify(atOwner));
+
+  const later = (await Yard.mirror("py/yarda")) as any;
+  await until(() => later.device?.voltage === 3.4, 8000); // a mirror opened later follows and fetches
+  assert.ok(!(later.device instanceof Link), later.device?.constructor?.name);
+  await close(mirror, later);
+});
+
 test("a mirror that writes a refused link never hears about it", async () => {
   // Following happens on the mirror side of a fetch, so a write here is never checked against types.
   await ask({ op: "own", type: "Twin", name: "tw12", topic: "tw12", values: { label: "wrong" } });

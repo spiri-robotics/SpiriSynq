@@ -554,3 +554,36 @@ def test_a_mirror_that_writes_a_refused_link_never_hears_about_it(other, open_se
     mirror.close()
     robot.close()
     tripod.close()
+
+
+def test_a_mirror_that_writes_a_good_link_keeps_the_link_itself(other, open_session):
+    """A mirror that writes a valid link keeps that `Link`; another mirror is the one that follows.
+
+    The write reaches the owner and is stored there as a link. Nothing on the writing side ever
+    materializes it: the field is still that same `Link` after a quiet window, because following
+    happens when a copy reads state (#1d8222c). A mirror opened later follows the field and reaches
+    the target's state, which is why the guide says to open that topic yourself if you want the
+    object where you wrote the link. TypeScript does the same, pinned in its links tests.
+    """
+    camera = Camera("robot/cam7", synq_authoritive=True, exposure=0.6)
+    robot = Robot("robot/shelf7", synq_authoritive=True)
+    mirror = Robot.from_topic("host/robot/shelf7", session=other)
+
+    mirror.camera = Link("host/robot/cam7")
+    assert isinstance(mirror.camera, Link), type(mirror.camera)
+    assert not isinstance(mirror.camera, ObjectNotFound)  # the target is right: nothing refused
+    with pytest.raises(AssertionError):  # no follow is coming on the side that wrote it
+        wait_for(lambda: not isinstance(mirror.camera, Link), 1.0)
+    assert mirror.camera == Link("host/robot/cam7")
+
+    wait_for(lambda: robot.camera == Link("host/robot/cam7"))  # the owner keeps it as a link too
+
+    third = open_session()
+    fresh = Robot.from_topic("host/robot/shelf7", session=third)
+    # A mirror opened later does follow. Gate on the value, not the class (#53a188b's trap).
+    wait_for(lambda: getattr(fresh.camera, "exposure", None) == 0.6)
+
+    fresh.close()
+    mirror.close()
+    robot.close()
+    camera.close()

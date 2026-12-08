@@ -397,6 +397,10 @@
   anything, because following - which is what refuses - happens on the mirror side of a fetch. A
   mirror opened later does get a placeholder, with a notice in Python and none observable in
   TypeScript, which #577833e records (#72530da).
+- **A mirror that writes a valid link keeps the `Link` itself, in both bindings.** The write reaches
+  the owner and is stored there as a link; nothing on the writing side follows it, so the field stays
+  a plain link until the writer opens the target. A mirror opened later does follow and fetches the
+  state. The guide now says this in its own words (#1d8222c).
 
 ### Internal
 - **The prose job reads files, not the pull request's diff.** It ran Vale through an action

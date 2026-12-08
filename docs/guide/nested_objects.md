@@ -127,6 +127,10 @@ robot.camera = new Link("otherhost/camera");             // just the topic
 
 All three are published the same way, as a link to the object's topic.
 
+A mirror accepts these writes too, and its own field then keeps the link you gave it. Following
+happens when a copy reads state, not where a write starts. To work with the target in the process
+that wrote the link, open a copy of that topic there.
+
 ## Reassigning and closing
 
 Assigning a new value to the field replaces the old one. The field no longer holds the old

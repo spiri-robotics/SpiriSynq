@@ -125,3 +125,10 @@ revisions:
       reports nobody answers for that object, and nothing fetches the state again by itself.
     author: Spiri Robotics
     draft: true
+  - revision: "0.16"
+    date: 2026-12-08
+    summary: >-
+      Says what a copy keeps after it writes a link: the link itself, because following happens when a
+      copy reads state - so open that topic where you want the object.
+    author: Spiri Robotics
+    draft: true
