@@ -127,6 +127,28 @@ test("an owner's link field takes an object, a Link or nothing, and Python reads
   await close(yard, b1, b2, mirrored);
 });
 
+test("two map entries naming one topic share a placeholder, and one rebind fills both", async () => {
+  // #adfde90 pinned this shape for list entries; the map form is what a keyed registry writes
+  // (#4b5bf4a). One state fetch per topic per field, so one placeholder stands in for both keys.
+  const yard = await Yard.own("./yarddup4b", { name: "dup" });
+  (yard as any).spots = { a: new Link("ts/nodup4b"), b: new Link("ts/nodup4b") };
+  const copy = (await Yard.mirror("ts/yarddup4b")) as any;
+  await until(
+    () => copy.spots?.a instanceof ObjectNotFound && copy.spots?.b instanceof ObjectNotFound,
+    15000,
+  );
+  assert.ok(copy.spots.a === copy.spots.b, "both keys should hold one placeholder");
+
+  const cell = await Cell.own("./nodup4b", { voltage: 4.4 }); // the topic gains an owner
+  await (copy.spots.a as any).rebind();
+  // Rebinding one key fills the other too: both entries name one topic, so they take one mirror.
+  await until(() => copy.spots.b?.voltage === 4.4 && copy.spots.a?.voltage === 4.4, 12000);
+  assert.equal(copy.spots.a.voltage, 4.4);
+  assert.equal(copy.spots.b.voltage, 4.4);
+
+  await close(yard, copy, cell);
+});
+
 test("a refusal at open is answerable by rebinding", async () => {
   // The bad link sits in the owner's state before this mirror opens, so `onBadData` can never have
   // heard about it: the follow finishes inside `mirror()` (#577833e). Asking is what answers it.

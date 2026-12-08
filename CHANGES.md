@@ -424,6 +424,10 @@
   plain link with no state on the writing side, the owner's map reads back as written, and a mirror opened
   later follows the entry and fetches its values. TypeScript already pinned both collection forms, so this
   closes the Python coverage gap #6880f97 left (#0ef7094).
+- **Two entries of one map naming one topic share a placeholder, in both bindings.** Both keys hold the same
+  placeholder, and rebinding one fills both at once, as two entries of one list already did (#adfde90). The
+  guide now says a list or map can hold two links to one topic, and that the entries inside one field share
+  their placeholder while separate fields get one each (#4b5bf4a).
 
 ### Internal
 - **The prose job reads files, not the pull request's diff.** It ran Vale through an action

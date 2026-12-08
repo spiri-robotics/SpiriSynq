@@ -160,3 +160,10 @@ revisions:
       reason for a refusal that happened while the copy was opening.
     author: Spiri Robotics
     draft: true
+  - revision: "0.21"
+    date: 2026-12-08
+    summary: >-
+      Says that a list or map can hold two links to one topic, and that entries inside one field share their
+      placeholder while separate fields get one each.
+    author: Spiri Robotics
+    draft: true

@@ -768,3 +768,39 @@ def test_a_mirror_that_writes_a_link_into_a_map_keeps_the_link(other, open_sessi
     mirror.close()
     robot.close()
     camera.close()
+
+
+def test_two_entries_of_one_map_naming_one_topic_share_their_placeholder(other):
+    """Two links to one topic in one map: both keys get a placeholder, one rebind fills both.
+
+    #adfde90 pinned this shape for a list and #cddf760 for two separate fields; the map form is
+    what a keyed registry writes (#4b5bf4a). A field is fetched once per topic it names, so both
+    keys share one placeholder, and filling it replaces every occurrence inside that field's value.
+    The TypeScript test pins the same shape against an object owned in TypeScript.
+    """
+    robot = Robot("robot/shelf9m", synq_authoritive=True)
+    mirror = Robot.from_topic("host/robot/shelf9m", session=other)
+    bad: list[tuple[str, str]] = []
+    mirror.synq_signal_bad_data.connect(lambda path, reason: bad.append((path, reason)))
+
+    robot.cameras = {"front": Link("host/robot/gone9m"), "rear": Link("host/robot/gone9m")}
+    wait_for(
+        lambda: (
+            len(mirror.cameras) == 2 and isinstance(mirror.cameras.get("front"), ObjectNotFound)
+        ),
+    )
+    wait_for(lambda: isinstance(mirror.cameras.get("rear"), ObjectNotFound))
+    assert (
+        mirror.cameras["front"] is mirror.cameras["rear"]
+    )  # one fetch per topic, so one placeholder
+
+    camera = Camera("robot/gone9m", synq_authoritive=True, exposure=0.7)
+    found = mirror.cameras["front"].rebind()
+    assert found.exposure == 0.7
+    wait_for(lambda: isinstance(mirror.cameras.get("front"), Camera))
+    assert mirror.cameras["rear"] is found  # rebinding one key filled the other
+
+    assert bad == [], bad  # nobody served it, which is not bad incoming data
+    camera.close()
+    robot.close()
+    mirror.close()
