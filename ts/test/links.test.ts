@@ -127,6 +127,33 @@ test("an owner's link field takes an object, a Link or nothing, and Python reads
   await close(yard, b1, b2, mirrored);
 });
 
+test("an object closed here keeps its values and says nobody answers", async () => {
+  // The shape both bindings agree on. What a closed copy reports about itself is #13d5bd1's question,
+  // so this test never asks a locally closed object for `alive` or `hasListeners()`.
+  await ask({ op: "own", type: "Battery", name: "bf1", topic: "bf1", values: { voltage: 6.5 } });
+  await ask({ op: "own", type: "Yard", name: "yf", topic: "yardf", values: { name: "close" } });
+  const mirror = (await Yard.mirror("py/yardf")) as any;
+  const copy = (await Cell.mirror("py/bf1")) as any;
+  await until(() => copy.voltage === 6.5, 12000);
+  mirror.spares = [copy];
+  assert.ok(mirror.spares[0] === copy, "the entry is the object handed over (#8f8fdcd)");
+
+  await ask({ op: "close", name: "bf1" }); // whoever serves that topic goes away
+  await until(() => mirror.spares[0]?.synq?.alive === false, 12000); // the entry says nobody answers
+  assert.equal(mirror.spares[0].voltage, 6.5); // and its values stay (#53a188b)
+
+  await copy.synq.close(); // this session closes the copy it placed
+  assert.equal(mirror.spares[0].voltage, 6.5); // closing stops serving, not reading
+
+  const owned = await Cell.own("./zclose2", { voltage: 1.25 });
+  assert.equal(owned.synq.alive, true); // an owner answers for itself...
+  await owned.synq.close();
+  assert.equal(owned.voltage, 1.25); // ...its fields still read after a close here...
+  assert.equal(owned.synq.alive, true); // ...and it keeps saying it answers (#23f01b4)
+
+  await close(mirror);
+});
+
 test("a mirror that writes an object keeps that object", async () => {
   // A link a mirror writes stays inert (#1d8222c); an object keeps being that object, live.
   await ask({ op: "own", type: "Battery", name: "bd1", topic: "bd1", values: { voltage: 5.2 } });

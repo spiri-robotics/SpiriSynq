@@ -410,6 +410,11 @@
   object is a mirror of one owned elsewhere or one owned where the mirror lives, in a list or a map.
   The wire form stays a link, and a mirror opened later follows it (#8f8fdcd). This is how an object
   write differs from a link write, which leaves an inert link behind (#1d8222c).
+- **What an object still reports once this session has closed it, in both bindings.** Its fields keep their
+  last values, an entry a mirror wrote says nobody answers when that topic's owner goes away (#53a188b seen
+  through a written entry), and an object owned here keeps reporting that someone answers for it. What the
+  reports of a copy closed here mean is left to #13d5bd1: Python raises the core's `TypeError` there, where
+  TypeScript answers with the last value (#23f01b4).
 
 ### Internal
 - **The prose job reads files, not the pull request's diff.** It ran Vale through an action

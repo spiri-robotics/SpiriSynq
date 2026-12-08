@@ -165,6 +165,11 @@ await old?.synq.close();
 Children outlive their parents. Closing `robot` leaves `robot.camera` open, and its owner keeps
 serving it.
 
+Closing an object stops its serving, not its reading. Its fields still hold their last values, and an
+object owned here goes on reporting that someone answers for it - the answer speaks for the topic, not
+for whether this session still has the object open. Asking whether anything listens to a closed object
+fails, differently in each binding today.
+
 ## Mirrors follow links
 
 When you mirror the parent, the mirror follows its links by default: `mirror.camera` is a mirror

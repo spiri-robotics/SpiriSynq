@@ -671,3 +671,37 @@ def test_a_mirror_that_writes_an_object_keeps_that_object(other, open_session):
     mirror.close()
     robot.close()
     camera.close()
+
+
+def test_an_object_closed_here_keeps_its_values_and_its_reports(other):
+    """An object this session closes still reads its last values: only the serving stops.
+
+    A copy a mirror placed in a collection keeps its values when that topic's owner goes away,
+    and says nobody answers - #53a188b seen through a written entry (#23f01b4). Closing that copy
+    here leaves its fields readable too. What `synq_alive` or `synq_has_listeners()` reports for a
+    copy you closed is not pinned here: Python raises the core's `TypeError`, TypeScript answers
+    `true`, and #13d5bd1 owns that question. An object owned here reports `synq_alive` true, and
+    keeps doing so after this session closed it.
+    """
+    camera = Camera("robot/cam5f", synq_authoritive=True, exposure=0.2)
+    robot = Robot("robot/shelf5f", synq_authoritive=True)
+    mirror = Robot.from_topic("host/robot/shelf5f", session=other)
+    held = Camera.from_topic("host/robot/cam5f", session=other)
+    wait_for(lambda: getattr(held, "exposure", None) == 0.2)
+    mirror.spares = [held]
+
+    camera.close()  # whoever serves that topic goes away
+    wait_for(lambda: not mirror.spares[0].synq_alive)  # the entry says nobody answers
+    assert mirror.spares[0] is held  # still the object that was placed, not a placeholder
+    assert mirror.spares[0].exposure == 0.2  # its values stay, as for a followed field
+
+    held.close()  # this session closes the copy it placed
+    assert mirror.spares[0].exposure == 0.2  # closing stops serving, not reading
+
+    owned_here = Camera("robot/cam6f", synq_authoritive=True, exposure=0.8)
+    assert owned_here.synq_alive  # an owner answers for itself...
+    owned_here.close()
+    assert owned_here.synq_alive  # ...and keeps saying so after a close here (#23f01b4)
+
+    mirror.close()
+    robot.close()

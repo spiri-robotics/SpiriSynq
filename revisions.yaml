@@ -146,3 +146,10 @@ revisions:
       its changes, while a link you write stays a link.
     author: Spiri Robotics
     draft: true
+  - revision: "0.19"
+    date: 2026-12-08
+    summary: >-
+      Says that closing an object stops its serving and not its reading: the fields keep their values, and an
+      object owned here goes on reporting that someone answers for its topic.
+    author: Spiri Robotics
+    draft: true
