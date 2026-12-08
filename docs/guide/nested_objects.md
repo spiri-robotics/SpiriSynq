@@ -301,6 +301,11 @@ if (robot.camera instanceof ObjectNotFound) {
 :::
 ::::
 
+A bad-data notice reaches whoever was already listening. A refusal that happened while a copy was
+opening may reach nobody: the link is followed before the copy can take a listener. Ask instead.
+Rebinding tries the fetch again, and the failure gives the same reason - it names the type the topic
+serves and the type the field wants.
+
 Two fields can name one topic, and one list can hold two links to it. SpiriSynq fetches that state
 once, and each place then gets a placeholder of its own. One failure is therefore bad data at
 every field path that holds such a link, not only at the first, and each notice names that field.

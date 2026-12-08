@@ -705,3 +705,33 @@ def test_an_object_closed_here_keeps_its_values_and_its_reports(other):
 
     mirror.close()
     robot.close()
+
+
+def test_a_refusal_at_open_is_answerable_by_rebinding(other, open_session):
+    """A link refused while a mirror opens leaves a placeholder that says why when asked.
+
+    The owner's state already holds the bad link, so the refusal happens before any listener
+    can exist - in TypeScript no listener could exist yet (#577833e). Asking answers it:
+    `rebind()` on the placeholder tries the fetch again, and its failure names the type the topic
+    serves and the type the field wants. That is how a reader learns why a field holds a
+    placeholder when the notice went nowhere observable. The TypeScript test asserts the same
+    message, plus the structured reason it carries there.
+    """
+    tripod = Tripod("robot/cam0z", synq_authoritive=True)  # the wrong type for this field
+    robot = Robot("robot/shelf0z", synq_authoritive=True)
+    robot.camera = Link("host/robot/cam0z")
+
+    third = open_session()
+    fresh = Robot.from_topic("host/robot/shelf0z", session=third)
+    wait_for(lambda: isinstance(fresh.camera, ObjectNotFound), 8.0)
+    assert fresh.camera.topic == "host/robot/cam0z"
+
+    with pytest.raises(TimeoutError) as caught:
+        fresh.camera.rebind(timeout=3.0)
+    # The reason is the same one a bad-data notice would carry (#388893e's wording).
+    assert "wrong type" in str(caught.value), caught.value
+    assert "host/robot/cam0z" in str(caught.value), caught.value
+
+    fresh.close()
+    robot.close()
+    tripod.close()

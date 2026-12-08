@@ -153,3 +153,10 @@ revisions:
       object owned here goes on reporting that someone answers for its topic.
     author: Spiri Robotics
     draft: true
+  - revision: "0.20"
+    date: 2026-12-08
+    summary: >-
+      Says that a notice reaches only listeners a copy already had, and that asking by rebinding gives the
+      reason for a refusal that happened while the copy was opening.
+    author: Spiri Robotics
+    draft: true

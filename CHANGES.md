@@ -415,6 +415,11 @@
   through a written entry), and an object owned here keeps reporting that someone answers for it. What the
   reports of a copy closed here mean is left to #13d5bd1: Python raises the core's `TypeError` there, where
   TypeScript answers with the last value (#23f01b4).
+- **A link refused while a copy opens is answered by asking, in both bindings.** The bad-data notice can
+  reach nobody, because the follow finishes before a listener exists to hear it. Rebinding the placeholder
+  tries the fetch again, and its failure names the type the topic serves and the type the field wants;
+  TypeScript also carries that reason on the error as `refused` (#577833e). The guide now says which
+  notices reach listeners.
 
 ### Internal
 - **The prose job reads files, not the pull request's diff.** It ran Vale through an action

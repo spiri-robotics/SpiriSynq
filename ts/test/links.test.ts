@@ -127,6 +127,36 @@ test("an owner's link field takes an object, a Link or nothing, and Python reads
   await close(yard, b1, b2, mirrored);
 });
 
+test("a refusal at open is answerable by rebinding", async () => {
+  // The bad link sits in the owner's state before this mirror opens, so `onBadData` can never have
+  // heard about it: the follow finishes inside `mirror()` (#577833e). Asking is what answers it.
+  await ask({ op: "own", type: "Twin", name: "tz1", topic: "tz1", values: { label: "wrong" } });
+  await ask({ op: "own", type: "Yard", name: "yz", topic: "yardz", values: { name: "open" } });
+  const writer = (await Yard.mirror("py/yardz")) as any;
+  (writer as any).device = new Link("py/tz1"); // the owner now holds a link to another type
+  let atOwner: any = null; // poll the owner: a write carries no confirmation of its own (#8f8fdcd)
+  for (let i = 0; i < 30 && atOwner?.link !== "py/tz1"; i++) {
+    atOwner = await ask({ op: "get", name: "yz", field: "device" }, "value");
+    await new Promise((r) => setTimeout(r, 200));
+  }
+  assert.equal(atOwner?.link, "py/tz1", JSON.stringify(atOwner)); // the owner holds the bad link
+
+  const fresh = (await Yard.mirror("py/yardz")) as any;
+  await until(() => fresh.device instanceof ObjectNotFound, 12000); // refused while opening
+  assert.equal(fresh.device.topic, "py/tz1");
+
+  let failure: any = null;
+  try {
+    await (fresh.device as any).rebind(); // the placeholder carries no reason of its own (#577833e)
+  } catch (e) {
+    failure = e;
+  }
+  assert.ok(failure instanceof TimeoutError, String(failure?.constructor?.name));
+  assert.match(failure.message, /wrong type/); // both type ids are named, as in Python's message
+  assert.equal(failure.refused, failure.message.slice("py/tz1: ".length)); // structured for callers
+  await close(writer, fresh);
+});
+
 test("an object closed here keeps its values and says nobody answers", async () => {
   // The shape both bindings agree on. What a closed copy reports about itself is #13d5bd1's question,
   // so this test never asks a locally closed object for `alive` or `hasListeners()`.
