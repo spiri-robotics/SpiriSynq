@@ -1,20 +1,31 @@
 # SpiriSynq tasks. Each mirrors a CI job, so `make check` passing locally
 # means CI should too.
 
-.PHONY: help check lint format test docs docs-serve pdf lint-docs clean
+# Vale is not a Python package, so `uv` cannot install it: get it from nixpkgs
+# (`nix-shell -p vale`) or your system package manager. When it is not on PATH,
+# point at it: make VALE=/path/to/vale lint-docs
+VALE ?= vale
+
+.PHONY: help check lint format test docs docs-serve pdf lint-docs clean rust-lint rust-test interpreters ts-prototype ts-build ts-test
 
 help:
 	@echo "make check       lint and test and build docs, as CI does"
 	@echo "make lint        ruff format --check and ruff check"
 	@echo "make format      apply ruff formatting and fixes"
 	@echo "make test        run pytest"
+	@echo "make rust-lint   cargo fmt --check and clippy, for the Rust core"
+	@echo "make rust-test   Rust tests, failing below 100% line and function coverage"
+	@echo "make interpreters rebuild the WASM interpreters spirisynq-extism bundles (needs Nix)"
+	@echo "make ts-prototype type-check the TypeScript API's prototype (needs Nix)"
+	@echo "make ts-build    build the browser core and the generator core into ts/ and install ts/'s npm packages (needs Nix)"
+	@echo "make ts-test     build and test the TypeScript package against Python peers (needs Nix)"
 	@echo "make docs        build HTML docs into docs/_build/html"
 	@echo "make docs-serve  build docs and serve them on http://127.0.0.1:8000"
 	@echo "make pdf         build the controlled PDF (needs LaTeX: latexmk, texlive with XeLaTeX, rsvg-convert)"
 	@echo "make lint-docs   check the docs' prose with Vale"
 	@echo "make clean       remove build output"
 
-check: lint test docs
+check: lint test docs rust-lint rust-test ts-build ts-test
 lint:
 	uv run ruff format --check .
 	uv run ruff check .
@@ -22,9 +33,31 @@ lint:
 format:
 	uv run ruff format .
 	uv run ruff check --fix .
+	cd rust && cargo fmt
 
 test:
 	uv run pytest
+
+rust-lint:
+	cd rust && cargo fmt --check
+	cd rust && cargo clippy --locked --all-targets -- -D warnings
+
+# Needs Rust 1.96 or newer, cargo-llvm-cov, and LLVM tools matching rustc's LLVM (`rustc -vV`):
+# rustup's llvm-tools-preview, or the flake's shell, which has them all:
+#   nix develop .#rust -c make rust-test
+# The extension module is measured by its Python tests (tests/core), with an instrumented
+# build installed for the run; a plain build is put back afterwards.
+rust-test:
+	status=0; (cd rust && export LLVM_COV=$${LLVM_COV:-$$(command -v llvm-cov)} LLVM_PROFDATA=$${LLVM_PROFDATA:-$$(command -v llvm-profdata)} \
+		&& { [ -n "$$LLVM_COV" ] || unset LLVM_COV; } && { [ -n "$$LLVM_PROFDATA" ] || unset LLVM_PROFDATA; } \
+		&& eval "$$(cargo llvm-cov show-env --sh)" \
+		&& cargo llvm-cov clean --workspace \
+		&& cargo test --locked --workspace --exclude spirisynq-python \
+		&& (cd .. && uvx maturin develop --uv --locked -q && uv run --no-sync pytest -q tests/core) \
+		&& cargo llvm-cov report --lcov --output-path target/lcov.info \
+		&& cargo llvm-cov report --json --output-path target/coverage.json \
+		&& uv run --no-sync python coverage_gate.py target/lcov.info target/coverage.json) || status=$$?; \
+	uvx maturin develop --uv --locked -q; exit $$status
 
 docs:
 	uv run --group docs sphinx-build -W --keep-going -b html docs docs/_build/html
@@ -39,9 +72,41 @@ pdf:
 	@echo "docs/_build/latex/$$(uv run --group docs python -m spiri_docs name).pdf"
 
 lint-docs:
-	vale sync
-	vale docs/
+	@command -v "$(VALE)" >/dev/null 2>&1 || { echo "Vale not found: install it (nix-shell -p vale) or run make VALE=/path/to/vale lint-docs"; exit 1; }
+	@test -d styles/Microsoft || "$(VALE)" sync   # Packages = Microsoft in .vale.ini
+	"$(VALE)" docs/
 
 
 clean:
-	rm -rf docs/_build dist .pytest_cache .ruff_cache .coverage htmlcov
+	rm -rf docs/_build dist .pytest_cache .ruff_cache .coverage htmlcov rust/target
+
+# The interpreters spirisynq-extism bundles, built from pinned sources with pinned tools
+# (rust/spirisynq-extism/interpreters/default.nix) and committed. The build is reproducible: CI
+# rebuilds them and fails if they differ from the committed ones.
+interpreters:
+	out=$$(nix build .#interpreters --no-link --print-out-paths) \
+		&& install -m 644 $$out/*.wasm rust/spirisynq-extism/interpreters/
+
+# The TypeScript API's typing prototype (ts/prototype): the guide's examples against declared
+# types, with `@ts-expect-error` lines that must not compile. TypeScript comes from nixpkgs.
+# Also generates TypeScript modules from fleet.py's schemas, which generated.ts uses.
+# The browser core (rust/spirisynq-web, wasm32) and the TypeScript package that drives it.
+# Run in `nix develop .#rust`, which has the wasm32 target, lld, wasm-bindgen-cli, binaryen,
+# node and typescript. `npm ci` runs only when the lock file changes, so local runs stay quick.
+ts/node_modules/.stamp: ts/package.json ts/package-lock.json
+	cd ts && npm ci && touch node_modules/.stamp
+
+ts-build: ts/node_modules/.stamp
+	cd ts && ./build-core.sh
+
+# The tests drive Python peers and `synq zenoh serve`, so the project environment must be there:
+# serve answers the browser side over a WebSocket and the peers over TCP. No test uses multicast.
+ts-test: ts-build
+	uv sync --locked
+	cd ts && npm test
+
+ts-prototype:
+	cd ts/prototype && rm -rf schemas generated \
+		&& uv run --no-sync synq schema export fleet --out schemas >/dev/null \
+		&& uv run --no-sync synq schema generate --lang ts schemas/*.schema.json --out generated >/dev/null \
+		&& nix shell nixpkgs#typescript -c tsc -p .

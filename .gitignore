@@ -49,3 +49,22 @@ Thumbs.db
 .aider*
 wheels/
 .benchmarks/
+
+# Rust
+rust/target/
+
+# The extension module maturin builds in place, and coverage profiles
+src/SpiriSynq/_core*.so
+*.profraw
+
+# Written by `make ts-prototype`
+ts/prototype/schemas/
+ts/prototype/generated/
+
+# The TypeScript package: its dependencies, and what `ts/build-core.sh` and `npm run build` write
+# (pkg is the core a page downloads, pkg-gen adds the schema generator the command line runs)
+ts/node_modules/
+ts/pkg/
+ts/pkg-gen/
+ts/dist/
+*.tsbuildinfo

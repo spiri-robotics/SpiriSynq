@@ -154,11 +154,22 @@ jobs:
   prose:
     runs-on: ubuntu-latest
     # Advisory: reports style-guide findings without blocking a merge.
+    #
+    # Vale is run directly rather than through errata-ai/vale-action: that action's annotations come
+    # from reviewdog, which fetches the pull request's diff to decide what to report, and the API
+    # refuses a large one (`406 Sorry, the diff exceeded`). A branch with a big diff then shows red
+    # as a reporting failure whatever its prose says. Vale reads files, so `make lint-docs` here is
+    # the same check a laptop runs.
     continue-on-error: true
     steps:
       - uses: actions/checkout@v7
-      - uses: errata-ai/vale-action@v2
-        with:
-          files: docs
-          fail_on_error: false
-          reporter: github-pr-check
+      # The version nixpkgs ships and `make lint-docs` uses here, so CI and a laptop agree; the
+      # package moved to vale-cli/vale, and this asset name is that release's x86-64 one.
+      - name: Install Vale
+        run: |
+          version=3.14.2
+          curl -LSsf "https://github.com/vale-cli/vale/releases/download/v${version}/vale_${version}_Linux_64-bit.tar.gz" -o vale.tgz
+          tar -xzf vale.tgz vale
+          ./vale --version
+      - name: Check the prose
+        run: make lint-docs VALE="$PWD/vale"

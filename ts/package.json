@@ -1,0 +1,40 @@
+{
+  "name": "spirisynq",
+  "version": "1.0.0-rc.1",
+  "description": "Python and TypeScript objects kept in sync across processes, machines and languages over Zenoh",
+  "license": "MIT",
+  "type": "module",
+  "exports": {
+    ".": {
+      "types": "./dist/src/index.d.ts",
+      "default": "./dist/src/index.js"
+    }
+  },
+  "bin": {
+    "spirisynq": "bin/spirisynq.js"
+  },
+  "files": [
+    "dist/src",
+    "dist/pkg",
+    "dist/pkg-gen",
+    "bin"
+  ],
+  "types": "./dist/src/index.d.ts",
+  "engines": {
+    "node": ">=20"
+  },
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/spiri-robotics/SpiriSynq.git",
+    "directory": "ts"
+  },
+  "scripts": {
+    "build": "tsc -p . && rm -rf dist/pkg dist/pkg-gen && cp -r pkg dist/pkg && cp -r pkg-gen dist/pkg-gen && mkdir -p dist/test/fixtures && cp test/fixtures/*.json dist/test/fixtures/",
+    "fixtures:check": "cd .. && a=$(mktemp -d) && PYTHONPATH=ts/test/peers uv run --no-sync synq schema export flags inventory --out \"$a\" >/dev/null && diff -q \"$a/Flags.schema.json\" ts/test/fixtures/Flags.schema.json && uv run --no-sync synq schema generate --lang ts --check --out ts/test/fixtures/generated \"$a\"/[CDR]*.json",
+    "test": "npm run build && npm run fixtures:check && node --test --test-concurrency=1 --experimental-test-coverage --test-coverage-include='dist/src/**' 'dist/test/**/*.test.js'"
+  },
+  "devDependencies": {
+    "@types/node": "24.19.4",
+    "typescript": "7.0.2"
+  }
+}

@@ -1,0 +1,126 @@
+# Publish to npm
+#
+# A `vX.Y.Z` tag, or a pre-release such as `v1.0.0rc1`, publishes the TypeScript package to npm under
+# the name `spirisynq` with provenance and npm's trusted publishing: no token, npm trusts this
+# workflow. The wasm core is built here, so what lands on npm is what the tag holds.
+#
+# One version for both languages: `scripts/check_ts_version.py` compares the tag with
+# `pyproject.toml`'s version and with `ts/package.json`'s, where a pre-release is spelled differently
+# (`1.0.0rc1` for Python, `1.0.0-rc.1` for npm). A pre-release publishes under the `next` dist-tag, so
+# `npm install spirisynq` keeps giving the newest stable release, as pip's default does.
+#
+# The `pack` job runs on a tag push and on a manual run, and checks what the tarball would carry; a
+# manual run also previews `npm publish --dry-run`. `publish` needs `pack`, runs only for a tag, and is
+# the only job in the `npm` environment. Both jobs build: provenance is attested from the tree the
+# publish runs in, so the tarball isn't passed between jobs as an artifact.
+#
+# One-time setup, in this order:
+#   1. Repository settings > Environments: add `npm`.
+#   2. npm: the package `spirisynq` (checked unclaimed on 2026-12-03) and its Trusted Publisher page:
+#      GitHub Action, owner spiri-robotics, repository SpiriSynq, workflow name `npm-publish.yml`.
+#      npm can also create that publisher on the first publish from this workflow.
+name: Publish to npm
+
+on:
+  push:
+    tags: ["v*.*.*"]
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Tag to build and preview (nothing is published by a manual run)"
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+env:
+  # The Rust the `Rust` workflow tests with, and what `ts/build-core.sh` expects.
+  RUST_TOOLCHAIN: "1.99.1"
+
+jobs:
+  pack:
+    runs-on: ubuntu-latest
+    outputs:
+      npm_version: ${{ steps.versions.outputs.npm_version }}
+      dist_tag: ${{ steps.versions.outputs.dist_tag }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ inputs.tag || github.ref }}
+      - uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: ${{ env.RUST_TOOLCHAIN }}
+          targets: wasm32-unknown-unknown
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: wasm-bindgen-cli
+      # build-core.sh runs `wasm-opt -Oz` when it's installed, and skips it when not.
+      - name: Install binaryen
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends binaryen
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "24"
+          cache: npm
+          cache-dependency-path: ts/package-lock.json
+          registry-url: "https://registry.npmjs.org"
+      - name: Check the tag against both package versions
+        id: versions
+        run: |
+          eval "$(python3 scripts/check_ts_version.py "${{ inputs.tag || github.ref_name }}")"
+          echo "npm_version=$npm_version" >> "$GITHUB_OUTPUT"
+          echo "dist_tag=$dist_tag" >> "$GITHUB_OUTPUT"
+      - name: Build the browser core and the package
+        run: |
+          make ts-build
+          cd ts && npm run build
+      - name: Pack and check the tarball
+        run: |
+          cd ts
+          mkdir -p /tmp/tarball
+          tarball=$(npm pack --pack-destination /tmp/tarball --silent)
+          python3 scripts/check_npm_tarball.py "/tmp/tarball/$tarball" | tee /tmp/pack.txt
+          echo "### What \`$tarball\` carries" >> "$GITHUB_STEP_SUMMARY"
+          echo '```' >> "$GITHUB_STEP_SUMMARY"
+          cat /tmp/pack.txt >> "$GITHUB_STEP_SUMMARY"
+          echo '```' >> "$GITHUB_STEP_SUMMARY"
+      - name: Preview the publish (manual runs only)
+        if: github.event_name == 'workflow_dispatch'
+        env:
+          DIST_TAG: ${{ steps.versions.outputs.dist_tag }}
+        run: cd ts && npm publish --dry-run --access public --tag "$DIST_TAG"
+
+  publish:
+    needs: pack
+    if: github.event_name == 'push'
+    environment: npm
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      # npm provenance and trusted publishing: this is the credential.
+      id-token: write
+    env:
+      DIST_TAG: ${{ needs.pack.outputs.dist_tag }}
+    steps:
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: ${{ env.RUST_TOOLCHAIN }}
+          targets: wasm32-unknown-unknown
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: wasm-bindgen-cli
+      - name: Install binaryen
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends binaryen
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "24"
+          cache: npm
+          cache-dependency-path: ts/package-lock.json
+          registry-url: "https://registry.npmjs.org"
+      - name: Build the browser core and the package
+        run: |
+          make ts-build
+          cd ts && npm run build
+      - name: Publish
+        run: cd ts && npm publish --provenance --access public --tag "$DIST_TAG"

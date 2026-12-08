@@ -1,0 +1,37 @@
+[package]
+name = "spirisynq-web"
+version = "0.1.0"
+description = "SpiriSynq in the browser: the core over a zenoh client session on a WebSocket"
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[features]
+# The schema generator, for the npm command line (`npx spirisynq schema generate`). Native builds
+# and tests carry it; `ts/build-core.sh` leaves it out of the module a page downloads, so the size
+# of that build does not grow.
+default = ["gen"]
+gen = []
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+base64 = "0.22"
+serde_json = { version = "1", features = ["preserve_order"] }
+spirisynq-core = { path = "../spirisynq-core" }
+spirisynq-schema = { path = "../spirisynq-schema" }
+spirisynq-yaml = { path = "../spirisynq-yaml" }
+zenoh-proto = { git = "https://github.com/eclipse-zenoh/zenoh-nostd", rev = "9e12ae8", features = ["std"] }
+
+[dev-dependencies]
+spirisynq-zenoh = { path = "../spirisynq-zenoh" }
+# A real WebSocket for the tests: zenoh's ws link speaks it, and the page side must too.
+tungstenite = "0.24"
+
+[target.'cfg(target_arch = "wasm32")'.dependencies]
+# uhlc (under zenoh-proto) draws random ids through getrandom 0.2: the browser's crypto.
+getrandom = { version = "0.2", features = ["js"] }
+wasm-bindgen = "=0.2.130"
+js-sys = "0.3"

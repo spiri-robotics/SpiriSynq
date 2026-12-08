@@ -1,7 +1,14 @@
 name: Publish to PyPI
 
-# A `vX.Y.Z` tag builds the package and publishes it to PyPI with trusted
-# publishing: no token, PyPI trusts this workflow.
+# A `vX.Y.Z` tag, or a pre-release such as `v1.0.0rc1`, builds the wheels and the sdist and
+# publishes them to PyPI with trusted publishing: no token, PyPI trusts this workflow. pip and uv
+# skip pre-releases unless asked for one (`pip install --pre`, or `spirisynq==1.0.0rc1`), so a
+# release candidate is out of everyone's upgrade path.
+#
+# The package has a Rust extension, SpiriSynq._core, built with maturin: one abi3 wheel per
+# platform covers every Python from 3.13. Pull requests and pushes to main that touch the Rust
+# code or the packaging build every wheel too, without publishing, so a platform that stops
+# building shows up before a release does.
 #
 # One-time setup on PyPI: the project's Publishing settings > add a trusted
 # publisher for spiri-robotics/SpiriSynq, workflow `pypi-publish.yml`,
@@ -9,12 +16,30 @@ name: Publish to PyPI
 on:
   push:
     tags: ["v*.*.*"]
+    branches: [main]
+    paths:
+      - "rust/**"
+      - "src/**"
+      - "pyproject.toml"
+      - ".github/workflows/pypi-publish.yml"
+  pull_request:
+    paths:
+      - "rust/**"
+      - "src/**"
+      - "pyproject.toml"
+      - ".github/workflows/pypi-publish.yml"
+  workflow_dispatch:
 
 permissions:
   contents: read
 
+env:
+  # The Rust the `Rust` workflow tests with.
+  RUST_TOOLCHAIN: "1.99.1"
+
 jobs:
-  build:
+  version:
+    if: startsWith(github.ref, 'refs/tags/v')
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
@@ -26,15 +51,188 @@ jobs:
             echo "::error::Tag $GITHUB_REF_NAME doesn't match pyproject.toml's version $version."
             exit 1
           fi
-      - name: Build
-        run: uv build
+
+  # manylinux2014 is glibc 2.17, the oldest Rust builds for: the widest a wheel can reach.
+  # Other Linux architectures wait until wasmtime (the WASM engine) is shown to build for them.
+  linux:
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        target: [x86_64, aarch64]
+        libc: ["2014", musllinux_1_2]
+    steps:
+      - uses: actions/checkout@v7
+      - uses: PyO3/maturin-action@v1
+        env:
+          # manylinux2014's aarch64 cross gcc doesn't define __ARM_ARCH, which ring's assembly
+          # (zenoh's TLS) needs.
+          CFLAGS_aarch64_unknown_linux_gnu: -D__ARM_ARCH=8
+        with:
+          target: ${{ matrix.target }}
+          manylinux: ${{ matrix.libc }}
+          rust-toolchain: ${{ env.RUST_TOOLCHAIN }}
+          args: --release --locked --out dist
       - uses: actions/upload-artifact@v7
         with:
-          name: dist
+          name: wheels-linux-${{ matrix.target }}-${{ matrix.libc }}
           path: dist/
 
+  macos:
+    runs-on: macos-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        target: [x86_64-apple-darwin, aarch64-apple-darwin]
+    steps:
+      - uses: actions/checkout@v7
+      - uses: PyO3/maturin-action@v1
+        with:
+          target: ${{ matrix.target }}
+          rust-toolchain: ${{ env.RUST_TOOLCHAIN }}
+          args: --release --locked --out dist
+      - uses: actions/upload-artifact@v7
+        with:
+          name: wheels-macos-${{ matrix.target }}
+          path: dist/
+
+  windows:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: PyO3/maturin-action@v1
+        with:
+          target: x86_64-pc-windows-msvc
+          rust-toolchain: ${{ env.RUST_TOOLCHAIN }}
+          args: --release --locked --out dist
+      - uses: actions/upload-artifact@v7
+        with:
+          name: wheels-windows
+          path: dist/
+
+  # For platforms without a wheel: building it needs Rust 1.96 or newer.
+  sdist:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: PyO3/maturin-action@v1
+        with:
+          command: sdist
+          rust-toolchain: ${{ env.RUST_TOOLCHAIN }}
+          args: --out dist
+      - uses: actions/upload-artifact@v7
+        with:
+          name: wheels-sdist
+          path: dist/
+
+  # A wheel that builds isn't a wheel that runs. Each built artifact is installed into a clean
+  # Python 3.13 and then used: `scripts/smoke_wheel.py` imports the Rust engine, runs the console
+  # script, and syncs an owner to a mirror over loopback TCP with multicast scouting off, as the test
+  # suite does. This catches what a build cannot: a library that only resolves on the machine that
+  # built the wheel, entry points that don't install, and a dependency whose newest version the lock
+  # file never sees (`publish` runs on whatever pip resolves). `publish` needs these jobs, so a
+  # platform whose wheel can't run stops the release instead of publishing it.
+  smoke:
+    needs: [linux, macos, windows]
+    runs-on: ${{ matrix.runs_on }}
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: linux-x86_64-manylinux2014
+            artifact: wheels-linux-x86_64-2014
+            runs_on: ubuntu-latest
+            # maturin writes both manylinux tags, oldest first: the file ends
+            # `manylinux2014_x86_64.manylinux_2_17_x86_64.whl`.
+            wheel: dist/spirisynq-*abi3-manylinux2014_x86_64*.whl
+          - name: linux-aarch64-manylinux2014
+            # An arm64 Linux runner: the aarch64 wheel runs on the cpu it was built for.
+            artifact: wheels-linux-aarch64-2014
+            runs_on: ubuntu-24.04-arm
+            wheel: dist/spirisynq-*abi3-manylinux2014_aarch64*.whl
+          - name: macos-aarch64
+            artifact: wheels-macos-aarch64-apple-darwin
+            runs_on: macos-latest
+            wheel: dist/spirisynq-*abi3-macosx_*_arm64.whl
+          - name: windows-x86_64
+            artifact: wheels-windows
+            runs_on: windows-latest
+            python: smoke-venv/Scripts/python.exe
+            wheel: dist/spirisynq-*abi3-win_amd64.whl
+    name: smoke ${{ matrix.name }}
+    env:
+      python: ${{ matrix.python || 'smoke-venv/bin/python' }}
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+      - uses: actions/download-artifact@v7
+        with:
+          name: ${{ matrix.artifact }}
+          path: dist/
+      - name: Install the wheel into a clean Python 3.13
+        shell: bash
+        run: |
+          python -m venv smoke-venv
+          "$python" -m pip install --upgrade pip
+          "$python" -m pip install ${{ matrix.wheel }}
+      - name: Use it
+        shell: bash
+        run: |
+          "$python" scripts/smoke_wheel.py
+
+  # The musllinux wheel needs a musl system, which no GitHub runner is. quay.io/pypa/musllinux_1_2_*
+  # is the image wheels are built for: it has CPython 3.13 built against musl, so glibc is nowhere
+  # in sight.
+  smoke-musl:
+    needs: [linux]
+    runs-on: ubuntu-latest
+    container: quay.io/pypa/musllinux_1_2_x86_64
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/download-artifact@v7
+        with:
+          name: wheels-linux-x86_64-musllinux_1_2
+          path: dist/
+      - name: Install the wheel into a clean musl Python 3.13
+        run: |
+          /opt/python/cp313-cp313/bin/python -m venv smoke-venv
+          smoke-venv/bin/python -m pip install --upgrade pip
+          smoke-venv/bin/python -m pip install dist/spirisynq-*abi3-musllinux_1_2_x86_64.whl
+      - name: Use it
+        run: smoke-venv/bin/python scripts/smoke_wheel.py
+
+  # The sdist is what pip builds on a platform with no wheel, so build it and run the result once.
+  # Building it needs the pinned Rust, which the sdist itself doesn't carry.
+  smoke-sdist:
+    needs: [sdist]
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+      - uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: ${{ env.RUST_TOOLCHAIN }}
+      - uses: actions/download-artifact@v7
+        with:
+          name: wheels-sdist
+          path: dist/
+      - name: Build from the sdist and use it
+        run: |
+          python -m venv smoke-venv
+          smoke-venv/bin/python -m pip install wheel
+          smoke-venv/bin/python -m pip install dist/*.tar.gz
+          smoke-venv/bin/python scripts/smoke_wheel.py
+
   publish:
-    needs: build
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: [version, linux, macos, windows, sdist, smoke, smoke-musl, smoke-sdist]
     runs-on: ubuntu-latest
     environment: pypi
     permissions:
@@ -42,7 +240,8 @@ jobs:
     steps:
       - uses: actions/download-artifact@v7
         with:
-          name: dist
+          pattern: wheels-*
+          merge-multiple: true
           path: dist/
       - name: Publish to PyPI
         uses: pypa/gh-action-pypi-publish@release/v1
