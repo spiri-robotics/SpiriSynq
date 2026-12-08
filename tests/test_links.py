@@ -735,3 +735,36 @@ def test_a_refusal_at_open_is_answerable_by_rebinding(other, open_session):
     fresh.close()
     robot.close()
     tripod.close()
+
+
+def test_a_mirror_that_writes_a_link_into_a_map_keeps_the_link(other, open_session):
+    """A written map entry stays a `Link` in the copy that wrote it, as a list entry does.
+
+    #6880f97 pinned this shape for a list, and TypeScript pins both forms; Python's map case was
+    measured but never committed (#0ef7094). The entry carries no state on the writing side, the
+    owner keeps the map as written, and a mirror opened later follows the entry and reaches its
+    values - gated on the value, not the class (#53a188b's trap). No production change: the two
+    bindings already agree.
+    """
+    camera = Camera("robot/cam3g", synq_authoritive=True, exposure=0.2)
+    robot = Robot("robot/shelf3g", synq_authoritive=True)
+    mirror = Robot.from_topic("host/robot/shelf3g", session=other)
+
+    mirror.cameras = {"front": Link("host/robot/cam3g")}
+    entry = mirror.cameras["front"]
+    assert isinstance(entry, Link), type(entry)
+    with pytest.raises(AssertionError):  # no follow is coming on the side that wrote it
+        wait_for(lambda: getattr(mirror.cameras["front"], "exposure", None) is not None, 1.0)
+    assert mirror.cameras == {"front": Link("host/robot/cam3g")}
+
+    wait_for(lambda: robot.cameras == {"front": Link("host/robot/cam3g")})  # stored as written
+
+    third = open_session()
+    fresh = Robot.from_topic("host/robot/shelf3g", session=third)
+    # A mirror opened later follows this entry, and reaches its state.
+    wait_for(lambda: getattr(fresh.cameras.get("front"), "exposure", None) == 0.2)
+
+    fresh.close()
+    mirror.close()
+    robot.close()
+    camera.close()

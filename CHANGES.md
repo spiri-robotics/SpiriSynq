@@ -420,6 +420,10 @@
   tries the fetch again, and its failure names the type the topic serves and the type the field wants;
   TypeScript also carries that reason on the error as `refused` (#577833e). The guide now says which
   notices reach listeners.
+- **A mirror that writes a link into a map field keeps that `Link`, in Python as well.** The entry stays a
+  plain link with no state on the writing side, the owner's map reads back as written, and a mirror opened
+  later follows the entry and fetches its values. TypeScript already pinned both collection forms, so this
+  closes the Python coverage gap #6880f97 left (#0ef7094).
 
 ### Internal
 - **The prose job reads files, not the pull request's diff.** It ran Vale through an action
