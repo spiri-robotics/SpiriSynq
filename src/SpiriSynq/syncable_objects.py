@@ -804,6 +804,14 @@ class SyncableObject:
             return  # that place holds something else already: nothing to replace here
 
         def rebind(timeout):
+            known = self._synq_links.get(topic)
+            if isinstance(known, cls) and known._synq_id is not None and known._synq_ready.is_set():
+                # Another field of this copy holds a live mirror of that topic. One topic gives a
+                # copy one mirror, however many fields name it, so take that one (#6833514).
+                if not any(ref() is self and p == path for ref, p in known._synq_linked_from):
+                    known._synq_linked_from.append((weakref.ref(self), path))
+                self._synq_replace(path, placeholder, known)
+                return known
             found = cls.from_topic(topic, session=self.synq_session, timeout=timeout)
             found._synq_linked_from = [(weakref.ref(self), path)]
             self._synq_links[topic] = found

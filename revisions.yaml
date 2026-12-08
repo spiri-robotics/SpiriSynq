@@ -188,3 +188,10 @@ revisions:
       mirror or a resolved link - is how to reach an object that took the topic.
     author: Spiri Robotics
     draft: true
+  - revision: "0.25"
+    date: 2026-12-08
+    summary: >-
+      Says that rebinding a field whose topic the copy already mirrors takes that mirror, so one topic gives
+      a copy one mirror however many fields name it.
+    author: Spiri Robotics
+    draft: true

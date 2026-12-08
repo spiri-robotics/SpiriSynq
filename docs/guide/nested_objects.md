@@ -312,7 +312,9 @@ every place naming that topic holds the same mirror: three fields pointing at on
 `Robot` one mirror of that camera, not three. A refusal is different. Each field gets a placeholder of
 its own, while two entries inside one field share theirs. One failure is therefore bad data at every
 field path that holds such a link, not only at the first, and each notice names that field. Rebinding
-fills the field that asked, every entry of that field at once: rebind each field you want filled.
+fills the field that asked, every entry of that field at once: rebind each field you want filled. A field
+rebound to a topic that another field of the same copy already mirrors takes that mirror, so the copy holds
+one mirror of the topic rather than two.
 
 A link that was followed, and whose target then goes away, is a different case. The field keeps the
 mirror and the values it last had, and the copy reports that nobody answers for that object any more.

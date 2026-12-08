@@ -809,4 +809,39 @@ def test_two_entries_of_one_map_naming_one_topic_share_their_placeholder(other):
     assert bad == [], bad  # nobody served it, which is not bad incoming data
     camera.close()
     robot.close()
+
+
+def test_rebinding_two_fields_that_name_one_topic_gives_one_mirror(other):
+    """Rebinding a second field reuses the mirror the first rebind fetched (#6833514).
+
+    Two fields name one topic nobody serves, so each holds a placeholder of its own (#cddf760). An
+    owner starts, and rebinding the first field brings a live mirror. Rebinding the second opens no
+    second copy: one topic gives a copy one mirror, however many fields name it - what the guide
+    says for state that arrives (#dc046ec), and what TypeScript already did.
+    """
+    robot = Robot("robot/shelf8c", synq_authoritive=True)
+    robot.camera = Link("host/robot/cam8c")
+    robot.spares = [Link("host/robot/cam8c")]
+    mirror = Robot.from_topic("host/robot/shelf8c", session=other)
+    wait_for(
+        lambda: (
+            isinstance(mirror.camera, ObjectNotFound)
+            and isinstance(mirror.spares[0], ObjectNotFound)
+        )
+    )
+
+    camera = Camera("robot/cam8c", synq_authoritive=True, exposure=0.9)
+    first = mirror.camera.rebind(timeout=3.0)
+    assert first.exposure == 0.9
+    second = mirror.spares[0].rebind(timeout=3.0)
+    assert second is first, "the second rebind opened another copy of one topic"
+    assert mirror.spares[0] is first
+
+    camera.exposure = 0.95
+    wait_for(lambda: mirror.camera.exposure == 0.95)
+    assert mirror.spares[0].exposure == 0.95  # one subscription, read through both places
+
+    camera.close()
+    robot.close()
+    mirror.close()
     mirror.close()

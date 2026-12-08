@@ -188,6 +188,10 @@
 - **A copy this session closed says nobody answers for it, in both bindings.** Python raised the core's
   `TypeError` and TypeScript answered a stale `true`; both now report false, because the handle is gone.
   Field values still read after a close, and an object owned here goes on answering for its topic (#13d5bd1).
+- **Rebinding a second field that names one topic reuses the mirror the first rebind fetched.** Python
+  opened a fresh copy of the topic for every placeholder it rebound, so one mirror could end up holding two
+  live copies of the same object while TypeScript reused one. A copy now holds one mirror per topic, however
+  many fields name it (#6833514).
 
 ### Improvements
 
@@ -441,6 +445,8 @@
   such fields does in each binding.
 - **The revived-copy pins now assert the answer to asking again.** Python's `from_topic` and TypeScript's
   `Type.mirror` both name the type refusal for a topic an object of another type has taken (#4f9dcbb).
+- **Rebinding separate fields that name one topic is pinned in both bindings**, with the second rebind adding
+  no copy and one subscription serving every place that names the topic (#6833514).
 
 ### Internal
 - **The prose job reads files, not the pull request's diff.** It ran Vale through an action

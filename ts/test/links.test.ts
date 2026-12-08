@@ -168,6 +168,31 @@ test("two map entries naming one topic share a placeholder, and one rebind fills
   await close(yard, copy, cell);
 });
 
+test("rebinding two fields that name one topic reuses the mirror the first fetch made", async () => {
+  // Python opened a second copy of the topic here until #6833514; TypeScript reused one, which is the
+  // rule the guide states for state that arrives (#dc046ec). Each field keeps its own placeholder while
+  // nobody serves the topic (#cddf760), so both fields are rebound - and the second rebind adds nothing.
+  const yard = await Yard.own("./yardreuse9", { name: "reuse" });
+  (yard as any).device = new Link("ts/noreuse9");
+  (yard as any).spots = { a: new Link("ts/noreuse9") };
+  const copy = (await Yard.mirror("ts/yardreuse9")) as any;
+  await until(
+    () => copy.device instanceof ObjectNotFound && copy.spots?.a instanceof ObjectNotFound,
+    15000,
+  );
+
+  const cell = await Cell.own("./noreuse9", { voltage: 3.4 }); // the topic gains an owner
+  const first = await (copy.device as any).rebind();
+  assert.equal(first.voltage, 3.4);
+  const second = await (copy.spots.a as any).rebind();
+  assert.ok(second === first, "the second rebind opened a second copy of one topic");
+
+  cell.voltage = 3.6; // one subscription serves both places
+  await until(() => copy.device?.voltage === 3.6 && copy.spots?.a?.voltage === 3.6, 12000);
+
+  await close(yard, copy, cell);
+});
+
 test("a refusal at open is answerable by rebinding", async () => {
   // The bad link sits in the owner's state before this mirror opens, so `onBadData` can never have
   // heard about it: the follow finishes inside `mirror()` (#577833e). Asking is what answers it.
