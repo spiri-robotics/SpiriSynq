@@ -127,6 +127,33 @@ test("an owner's link field takes an object, a Link or nothing, and Python reads
   await close(yard, b1, b2, mirrored);
 });
 
+test("a mirror that writes a refused link never hears about it", async () => {
+  // Following happens on the mirror side of a fetch, so a write here is never checked against types.
+  await ask({ op: "own", type: "Twin", name: "tw12", topic: "tw12", values: { label: "wrong" } });
+  await ask({ op: "own", type: "Yard", name: "yc", topic: "yardc", values: { name: "write" } });
+  const mirror = (await Yard.mirror("py/yardc")) as any;
+  const writer: [string, string][] = [];
+  mirror.synq.onBadData((path: string, reason: string) => writer.push([path, reason]));
+
+  (mirror as any).device = new Link("py/tw12");
+  const atOwner = await readBack("yc", "device", linked("py/tw12")); // the owner keeps the link
+  assert.deepEqual(atOwner, { link: "py/tw12" }, JSON.stringify(atOwner));
+  await new Promise((r) => setTimeout(r, 1500));
+  assert.ok(mirror.device instanceof Link, mirror.device?.constructor?.name); // not a placeholder
+  assert.equal(mirror.device.topic, "py/tw12");
+  assert.deepEqual(writer, [], JSON.stringify(writer)); // nothing refuses on the writing side (#72530da)
+
+  const later = (await Yard.mirror("py/yardc")) as any;
+  const seen: [string, string][] = [];
+  later.synq.onBadData((path: string, reason: string) => seen.push([path, reason]));
+  await until(() => later.device instanceof ObjectNotFound, 20000); // a later mirror gets one
+  assert.equal(later.device.topic, "py/tw12");
+  await assert.rejects(() => later.device.rebind(), /wrong type/); // the reason is there for the asking
+  await new Promise((r) => setTimeout(r, 1000));
+  assert.deepEqual(seen, [], JSON.stringify(seen)); // no notice was observable: #577833e
+  await close(mirror, later);
+});
+
 test("a mirror writes a link field of an object Python owns", async () => {
   await ask({ op: "own", type: "Yard", name: "y", topic: "yard", values: { name: "north" } });
   const mirror = await Yard.mirror("py/yard");

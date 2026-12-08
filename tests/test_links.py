@@ -509,3 +509,48 @@ def test_a_collection_entry_reads_alive_again_when_another_type_takes_its_topic(
     tripod.close()
     robot.close()
     mirror.close()
+
+
+def test_a_mirror_that_writes_a_refused_link_never_hears_about_it(other, open_session):
+    """The writer of a refused link keeps the `Link`; a mirror opened later is the one that is told.
+
+    A mirror writes a link whose topic serves another type. The write reaches the owner and stays
+    a link there, and neither side reports anything: following is what refuses, and nothing follows
+    a field on the side that wrote it (#72530da). A third session opening a mirror of that owner
+    gets an `ObjectNotFound` at `camera`, with a notice naming that path and both type ids.
+    TypeScript shows the same placeholder but no notice, which #577833e records.
+    """
+    tripod = Tripod("robot/cam0", synq_authoritive=True, legs=3)
+    robot = Robot("robot/shelf9", synq_authoritive=True)
+    owner_bad: list[tuple[str, str]] = []
+    robot.synq_signal_bad_data.connect(lambda path, reason: owner_bad.append((path, reason)))
+    mirror = Robot.from_topic("host/robot/shelf9", session=other)
+    writer_bad: list[tuple[str, str]] = []
+    mirror.synq_signal_bad_data.connect(lambda path, reason: writer_bad.append((path, reason)))
+
+    mirror.camera = Link("host/robot/cam0")
+    wait_for(lambda: isinstance(robot.camera, Link))  # the write reached the owner as a link
+    assert robot.camera == Link("host/robot/cam0")
+    with pytest.raises(AssertionError):  # nothing follows it here, so nothing refuses
+        wait_for(lambda: not isinstance(mirror.camera, Link) or writer_bad or owner_bad, 1.0)
+    assert mirror.camera == Link("host/robot/cam0")
+
+    third = open_session()
+    fresh = Robot.from_topic("host/robot/shelf9", session=third)
+    third_bad: list[tuple[str, str]] = []
+    fresh.synq_signal_bad_data.connect(lambda path, reason: third_bad.append((path, reason)))
+    wait_for(lambda: isinstance(fresh.camera, ObjectNotFound))  # a later mirror is the one told
+    assert fresh.camera.topic == "host/robot/cam0"
+    wait_for(lambda: len(third_bad) > 0)
+    path, why = third_bad[0]
+    assert path == "camera", third_bad
+    assert "wrong type" in why, why
+    serving = Tripod.synq_type_id.split(":")[0]  # what serves that topic
+    wanted = Camera.synq_type_id.split(":")[0]  # what a `Camera` mirror asked for
+    assert serving in why and wanted in why, why
+
+    # `third` is left to the open_session fixture, which closes what it opened.
+    fresh.close()
+    mirror.close()
+    robot.close()
+    tripod.close()

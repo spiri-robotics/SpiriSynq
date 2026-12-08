@@ -392,6 +392,11 @@
   makes every entry read alive again while the values stay those of the object that closed. No notice
   arrives, and no entry carries `rebind` - only a placeholder does (#df16478); #4f9dcbb decides what
   a revival must check.
+- **A mirror that writes a refused link is pinned in both bindings.** The write reaches the owner and
+  stays a link there; the writer keeps a plain `Link`, not a placeholder, and neither side reports
+  anything, because following - which is what refuses - happens on the mirror side of a fetch. A
+  mirror opened later does get a placeholder, with a notice in Python and none observable in
+  TypeScript, which #577833e records (#72530da).
 
 ### Internal
 - **The prose job reads files, not the pull request's diff.** It ran Vale through an action
