@@ -14,12 +14,12 @@
 # the only job in the `npm` environment. Both jobs build: provenance is attested from the tree the
 # publish runs in, so the tarball isn't passed between jobs as an artifact.
 #
-# RC2 is PyPI-only. Still build and check its npm tarball.
+# RC2 is the first npm publication. After both mutation checks pass, the initial owner
+# publishes the checked tarball with npm publish <tarball> --access public --tag next.
 # One-time setup, in this order:
 #   1. Repository settings > Environments: add `npm`.
 #   2. npm: the package `spirisynq` (checked unclaimed on 2026-12-03) and its Trusted Publisher page:
 #      GitHub Action, owner spiri-robotics, repository SpiriSynq, workflow name `npm-publish.yml`.
-#      npm can also create that publisher on the first publish from this workflow.
 name: Publish to npm
 
 on:
@@ -85,6 +85,13 @@ jobs:
             cat /tmp/pack.txt
             echo '```'
           } >> "$GITHUB_STEP_SUMMARY"
+      - name: Save the checked tarball for the first publish
+        if: github.event_name == 'push' && github.ref_name == 'v1.0.0rc2'
+        uses: actions/upload-artifact@v7
+        with:
+          name: npm-rc2
+          path: /tmp/tarball/*.tgz
+          if-no-files-found: error
       - name: Preview the publish (manual runs only)
         if: github.event_name == 'workflow_dispatch'
         env:
@@ -94,7 +101,7 @@ jobs:
   # Mutation testing (mutants.yml): a tag publishes only if the tests catch every mutant. A
   # manual run publishes nothing, so it doesn't wait for it.
   mutants:
-    if: github.event_name == 'push' && github.ref_name != 'v1.0.0rc2'
+    if: github.event_name == 'push'
     uses: ./.github/workflows/mutants.yml
 
   publish:

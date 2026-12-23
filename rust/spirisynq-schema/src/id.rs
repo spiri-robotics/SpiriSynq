@@ -48,7 +48,7 @@ impl TypeId {
     /// `{name}` values. Per-type discovery keys use it, so that one wildcard query finds every
     /// version of a type.
     pub fn key_chunk(&self) -> String {
-        encode(&self.identity, true)
+        encode(&self.identity)
     }
 }
 

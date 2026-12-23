@@ -169,6 +169,16 @@ fn keys_must_not_overlap() {
     for (body, pointer, first, second) in [
         (
             r##"
+x-remote-methods:
+  one: {x-key: "files/x"}
+  any: {x-key: "files/{rest:**}", parameters: {properties: {rest: {type: string}}}}
+"##,
+            "/x-remote-methods/any",
+            "remote method `one`",
+            "remote method `any`",
+        ),
+        (
+            r##"
 properties:
   gps: {$ref: "#/$defs/Gps"}
 x-remote-methods:

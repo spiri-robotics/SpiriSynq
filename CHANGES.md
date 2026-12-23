@@ -4,7 +4,7 @@
 
 ## 1.0.0rc2
 
-This candidate ships on PyPI only. The TypeScript package is available from source.
+Install the candidate with `pip install spirisynq==1.0.0rc2` or `npm install spirisynq@next`.
 
 ### Features
 
@@ -279,6 +279,13 @@ This candidate ships on PyPI only. The TypeScript package is available from sour
 
 ### Tests
 
+- Check WASM job arguments, JSON conversions, byte and integer key marks, and both
+  text and binary sources at the 16 KiB inline limit.
+
+- Check owner handover and fetch retries when liveliness tokens disappear. Verify that
+  on-demand reads omit unrelated replies on the wire and that YAML keys,
+  mapping values and tagged collections count toward the nesting limit.
+
 - Exercise wildcard boundaries, pending requests and listener changes on disconnect,
   and Python stub generation for nullable links and tagged structures.
 
@@ -464,6 +471,12 @@ This candidate ships on PyPI only. The TypeScript package is available from sour
   error a closed object gives is #d50ea77's to decide (#5987683).
 
 ### Internal
+
+- Build the Intel macOS wheel on an Intel runner, leaving ARM runners for the ARM wheel
+  and its smoke test. Save the checked npm tarball for the first publication.
+
+- Simplify key overlap checks for trailing wildcards and encode each key chunk after
+  splitting multi-chunk arguments. Tests check for overlap in either declaration order.
 
 - **Mutation testing gates release candidates and stable releases.** PyPI and npm require
   all four Docker shards to pass for the YAML, schema and core crates. Run `make mutants`

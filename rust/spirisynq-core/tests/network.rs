@@ -65,6 +65,7 @@ fn defaults_and_payloads() {
     assert_eq!(payload.downcast_ref::<Vec<u8>>(), Some(&vec![1]));
     assert_eq!(format!("{payload:?}"), "[1]");
     assert_eq!(Payload::new(Shared(vec![1])), payload);
+    assert_ne!(Payload::new(Shared(vec![2])), payload);
     assert_eq!(
         Payload::new(Shared(vec![2])).downcast_ref::<Vec<u8>>(),
         None
@@ -114,8 +115,8 @@ fn a_getter_that_dies() {
         .unwrap();
     net.session(0).finish(call.query).unwrap();
     net.clear_trace();
-    net.expire_requests();
     net.run();
+    net.expire_requests();
     assert_eq!(net.trace(), [] as [&str; 0]);
     assert_eq!(notices(net.session(1)), []);
 }

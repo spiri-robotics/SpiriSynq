@@ -546,3 +546,15 @@ fn a_base_type_of_the_owner_is_not_bad_data() {
         "{got:?}"
     );
 }
+
+#[test]
+fn losing_a_token_during_a_fetch_does_not_schedule_a_retry() {
+    let (mut session, _, request, subscribers) = lone_mirror();
+    session.handle(Event::Liveliness {
+        subscriber: id_of(&subscribers, "robot/battery/sr_alive/*"),
+        key: "robot/battery/sr_alive/owner".into(),
+        alive: false,
+    });
+    session.handle(Event::RequestDone { request });
+    assert!(commands(&mut session).is_empty());
+}

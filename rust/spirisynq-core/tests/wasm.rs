@@ -161,6 +161,7 @@ fn code_sees_the_fields_and_arguments_as_json() {
             frame.field("log"),
             Err("field `log` has its own encoding".into())
         );
+        assert_eq!(frame.args()["cells"], json!(4));
         assert_eq!(frame.arg("cells"), Ok(json!(4)));
         assert_eq!(frame.arg("nope"), Err("no argument `nope`".into()));
         let volts = frame.field("voltage")?.as_f64().unwrap();
@@ -424,10 +425,13 @@ fn a_job_runs_without_the_session() {
     let (mut net, owner, _) = batteries();
     let mut job = net
         .session(0)
-        .wasm_job(owner, "charge", &Value::Null)
+        .wasm_job(owner, "charge", &v("{cells: 4}"))
         .unwrap();
     assert_eq!(job.code().name, "charge");
-    assert_eq!(input(job.frame()), json!({"self": {}, "args": {}}));
+    assert_eq!(
+        input(job.frame()),
+        json!({"self": {}, "args": {"cells": 4}})
+    );
     let mut code = host(|_, frame| {
         frame.set_field("voltage", json!(9.0))?;
         Ok(b"1".to_vec())
@@ -437,4 +441,109 @@ fn a_job_runs_without_the_session() {
     net.session(0).close(owner).unwrap();
     let result = net.session(0).finish_wasm(job, output);
     assert_eq!(result, Err(Error::UnknownObject));
+}
+
+#[test]
+fn integer_key_marks_follow_the_value_that_was_written() {
+    let (mut net, owner, _) = batteries();
+    let mut code = host(|_, frame| {
+        frame.mark(json!({"int_keys": [["fix", "1"]]}))?;
+        frame.set_field("gps", json!({"fix": {"1": 3}}))?;
+        frame.field("gps/fix")?;
+        assert_eq!(frame.given(), Some(json!({"int_keys": [["1"]]})));
+        frame.set_field("gps/fix", json!({"quality": 4}))?;
+        frame.field("gps")?;
+        assert_eq!(frame.given(), None);
+
+        // One marked integer and one numeric string in a result with no schema.
+        frame.mark(json!({"int_keys": [["1"]]}))?;
+        Ok(br#"{"1":3,"2":4}"#.to_vec())
+    });
+    let got = net
+        .session(0)
+        .run_wasm(&mut code, owner, "charge", &Value::Null);
+    assert_eq!(got, Ok(v(r#"{1: 3, "2": 4}"#)));
+}
+
+#[test]
+fn json_round_trip_keeps_nested_bytes_and_integer_keys() {
+    let value = v(r#"[{7: !!binary AQI=, "8": AQI=}]"#);
+    let (json, marks) = spirisynq_core::to_json(&value).unwrap();
+    assert_eq!(json, json!([{"7": "AQI=", "8": "AQI="}]));
+    assert_eq!(
+        marks,
+        Some(json!({"bytes": [[0, "7"]], "int_keys": [[0, "7"]]}))
+    );
+    let restored = spirisynq_core::from_json(json, marks, &Value::Null, &battery());
+    assert_eq!(restored, Ok(value));
+}
+
+#[test]
+fn byte_marks_choose_between_string_branches_in_either_order() {
+    let binary = "{type: string, x-yaml-tag: '!!binary'}";
+    let text = "{type: string, x-yaml-tag: '!Text'}";
+    let bytes = || Some(json!({"bytes": [[]]}));
+    let read = |schema: &str, marks| {
+        spirisynq_core::from_json(json!("YQ=="), marks, &v(schema), &battery()).unwrap()
+    };
+    for branches in [format!("{binary}, {text}"), format!("{text}, {binary}")] {
+        let schema = format!("{{anyOf: [{branches}]}}");
+        assert_eq!(read(&schema, bytes()), Value::Binary(vec![97]));
+        assert_eq!(read(&schema, None), v("!Text YQ=="));
+    }
+    assert_eq!(read(text, bytes()), v("!Text a"));
+    assert_eq!(read(binary, None), Value::Binary(vec![97]));
+}
+
+#[test]
+fn negative_integers_choose_the_integer_branch_before_number() {
+    let schema = v("{anyOf: [{type: integer}, {type: number}]}");
+    let got = spirisynq_core::from_json(json!(-3), None, &schema, &battery());
+    assert_eq!(got, Ok(Value::Int(-3)));
+}
+
+#[test]
+fn nested_unions_stop_guiding_after_64_branches() {
+    let mut schema = v("{type: number}");
+    for depth in 1..=65 {
+        schema = Value::Map(vec![(
+            Value::String("anyOf".into()),
+            Value::Seq(vec![schema]),
+        )]);
+        let got = spirisynq_core::from_json(json!(1), None, &schema, &battery());
+        assert_eq!(
+            got,
+            Ok(if depth <= 64 {
+                Value::Float(1.0)
+            } else {
+                Value::Int(1)
+            })
+        );
+    }
+}
+
+#[test]
+fn lua_returns_unmarked_binary_strings_as_raw_bytes() {
+    let schema = schema_from(&with_code(
+        &BATTERY_CODE.replace("loader: wat", "loader: lua"),
+    ));
+    let mut net = Net::new();
+    net.add_session();
+    let s = net.session(0);
+    let owner = s
+        .create_owner("battery", schema, ObjectOptions::default())
+        .unwrap();
+    let result = s.run_wasm(
+        &mut returning(r#"{"blob":"AQI="}"#),
+        owner,
+        "shaped",
+        &Value::Null,
+    );
+    assert_eq!(
+        result,
+        Ok(Value::Map(vec![(
+            Value::String("blob".into()),
+            Value::Binary(b"AQI=".to_vec())
+        )]))
+    );
 }

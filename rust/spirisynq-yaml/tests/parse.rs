@@ -232,6 +232,8 @@ fn duplicate_keys_are_rejected() {
 fn nesting_up_to_the_limit() {
     let deep = "[".repeat(MAX_DEPTH) + &"]".repeat(MAX_DEPTH);
     ok(&deep);
+    // A collection used as a key is still parsed within the enclosing map.
+    assert_eq!(err(&format!("? {deep}\n: 1")), ErrorKind::TooDeep);
     let too_deep = "[".repeat(MAX_DEPTH + 1) + &"]".repeat(MAX_DEPTH + 1);
     assert_eq!(err(&too_deep), ErrorKind::TooDeep);
     let too_deep_maps = "{a: ".repeat(MAX_DEPTH + 1) + "1" + &"}".repeat(MAX_DEPTH + 1);

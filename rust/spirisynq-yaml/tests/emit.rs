@@ -267,8 +267,13 @@ fn nesting_limit() {
         v = Value::Seq(vec![v]);
     }
     write(&v);
-    let too_deep = Value::Seq(vec![v]);
-    assert_eq!(to_string(&too_deep).unwrap_err().kind, ErrorKind::TooDeep);
+    for too_deep in [
+        Value::Seq(vec![v.clone()]),
+        Value::Map(vec![(s("key"), v.clone())]),
+        Value::tagged("T", v),
+    ] {
+        assert_eq!(to_string(&too_deep).unwrap_err().kind, ErrorKind::TooDeep);
+    }
 }
 
 #[test]

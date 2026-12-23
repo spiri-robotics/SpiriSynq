@@ -20,7 +20,7 @@ name: Docs
 on:
   push:
     branches: [main]
-    tags: ["v*.*.*", "!v1.0.0rc2"]  # RC2 is PyPI-only.
+    tags: ["v*.*.*", "!v1.0.0rc2"]  # RC2 ships through the package registries only.
   pull_request:
   workflow_dispatch:
 

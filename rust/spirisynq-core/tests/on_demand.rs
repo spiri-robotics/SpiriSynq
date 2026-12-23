@@ -100,10 +100,23 @@ fn a_mirror_doesnt_subscribe_to_on_demand_fields_or_fetch_them() {
 #[test]
 fn subscribing_fetches_the_last_value_then_follows() {
     let (mut net, owner, mirror) = cameras(ObjectOptions::default());
+    net.clear_trace();
     assert!(net.session(1).subscribe(mirror, "@frame").unwrap());
     assert!(net.session(1).subscribe(mirror, "jpeg/@data").unwrap());
     let got = settle(&mut net);
+    // The mirror ignores unrelated replies, but they must never cross the network.
+    assert!(
+        !net.trace()
+            .iter()
+            .any(|line| line.contains("reply cam/exposure "))
+    );
     assert_eq!(paths(&got[1]), ["@frame", "jpeg/@data"]);
+    // A field fetch is internal and has no public request to end.
+    assert!(
+        !got[1]
+            .iter()
+            .any(|n| matches!(n, Notice::RequestEnded { .. }))
+    );
     assert!(got[1].contains(&incoming(mirror, "@frame", "first", Origin::Rehydrate)));
     assert!(got[1].iter().any(|n| matches!(
         n,

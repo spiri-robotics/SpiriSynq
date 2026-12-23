@@ -132,7 +132,7 @@ impl KeyTemplate {
                     if value.is_empty() {
                         return Err(KeyError::EmptyChunk(name.clone()));
                     }
-                    parts.push(encode(value, true));
+                    parts.push(encode(value));
                 }
                 Chunk::Rest(name) => {
                     let value = argument(args, name)?;
@@ -143,7 +143,7 @@ impl KeyTemplate {
                         if part.is_empty() {
                             return Err(KeyError::EmptyChunk(name.clone()));
                         }
-                        parts.push(encode(part, false));
+                        parts.push(encode(part));
                     }
                 }
             }
@@ -255,12 +255,12 @@ const ESCAPES: [(char, &str); 6] = [
     ('/', "%2F"),
 ];
 
-/// Percent-encode one chunk's value. `/` is escaped only where it can't separate chunks.
-pub(crate) fn encode(value: &str, escape_slash: bool) -> String {
+/// Percent-encode one chunk. Rest values have already been split on `/`.
+pub(crate) fn encode(value: &str) -> String {
     let mut out = String::with_capacity(value.len());
     for c in value.chars() {
         match ESCAPES.iter().find(|(raw, _)| *raw == c) {
-            Some((raw, escaped)) if *raw != '/' || escape_slash => out.push_str(escaped),
+            Some((_, escaped)) => out.push_str(escaped),
             _ => out.push(c),
         }
     }

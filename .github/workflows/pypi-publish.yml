@@ -79,7 +79,8 @@ jobs:
           path: dist/
 
   macos:
-    runs-on: macos-latest
+    # Reserve the ARM queue for the ARM wheel. Build each wheel on its own architecture.
+    runs-on: ${{ matrix.target == 'x86_64-apple-darwin' && 'macos-15-intel' || 'macos-15' }}
     strategy:
       fail-fast: false
       matrix:
@@ -153,7 +154,7 @@ jobs:
             wheel: dist/spirisynq-*abi3-manylinux2014_aarch64*.whl
           - name: macos-aarch64
             artifact: wheels-macos-aarch64-apple-darwin
-            runs_on: macos-latest
+            runs_on: macos-15
             wheel: dist/spirisynq-*abi3-macosx_*_arm64.whl
           - name: windows-x86_64
             artifact: wheels-windows

@@ -105,3 +105,19 @@ fn several_tokens() {
         ]
     );
 }
+
+#[test]
+fn a_remaining_token_identifies_writes_from_the_owner() {
+    let (mut net, owner, mirror) = pair();
+    net.add_session();
+    net.session(2)
+        .create_owner("robot/battery", battery(), ObjectOptions::default())
+        .unwrap();
+    settle(&mut net);
+    net.disconnect(2);
+    net.session(0)
+        .set_field(owner, "voltage", v("9.5"))
+        .unwrap();
+    let got = settle(&mut net);
+    assert_eq!(got[1], [incoming(mirror, "voltage", "9.5", Origin::Owner)]);
+}

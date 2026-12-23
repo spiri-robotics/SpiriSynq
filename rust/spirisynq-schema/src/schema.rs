@@ -495,12 +495,8 @@ fn check_overlaps(members: &[Member]) -> Result<(), Error> {
 /// Whether some key matches both patterns. `Rest` matches zero or more chunks.
 fn overlap(a: &[Chunk], b: &[Chunk]) -> bool {
     match (a.split_first(), b.split_first()) {
-        (Some((Chunk::Rest(_), a_tail)), _) => {
-            overlap(a_tail, b) || (!b.is_empty() && overlap(a, &b[1..]))
-        }
-        (_, Some((Chunk::Rest(_), b_tail))) => {
-            overlap(a, b_tail) || (!a.is_empty() && overlap(&a[1..], b))
-        }
+        // Rest is always last, so it can consume the entire other suffix, even an empty one.
+        (Some((Chunk::Rest(_), _)), _) | (_, Some((Chunk::Rest(_), _))) => true,
         (Some((x, a_tail)), Some((y, b_tail))) => {
             let same = match (x, y) {
                 (Chunk::Literal(x), Chunk::Literal(y)) => x == y,

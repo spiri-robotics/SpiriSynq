@@ -262,3 +262,35 @@ fn an_owner_answers_only_for_its_own_code() {
         assert!(matches!(&answer[0], Command::ReplyErr { .. }), "{answer:?}");
     }
 }
+
+#[test]
+fn an_owner_inlines_text_and_binary_at_exactly_sixteen_kibibytes() {
+    let wat = "x".repeat(16_384);
+    let wasm = vec![1; 16_384];
+    let Value::Map(mut root) = v(BATTERY) else { unreachable!() };
+    root.push((
+        text("x-wasm"),
+        Value::Map(vec![
+            (
+                text("script"),
+                entry("wat", text(&wat), Code::Text(wat).hash()),
+            ),
+            (
+                text("module"),
+                entry(
+                    "wasm",
+                    Value::Binary(wasm.clone()),
+                    Code::Binary(wasm).hash(),
+                ),
+            ),
+        ]),
+    ));
+    let schema = Arc::new(TypeSchema::from_value(Value::Map(root)).unwrap());
+    let mut net = Net::new();
+    net.add_session();
+    net.add_session();
+    net.session(0)
+        .create_owner("robot/battery", schema.clone(), ObjectOptions::default())
+        .unwrap();
+    assert_eq!(served(&mut net, 1).raw(), schema.raw());
+}
