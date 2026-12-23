@@ -279,6 +279,9 @@ Install the candidate with `pip install spirisynq==1.0.0rc2` or `npm install spi
 
 ### Tests
 
+- The TypeScript JPEG test waits for its publisher to see the Python subscriber.
+  The test peer keeps samples that arrive while it reports an earlier batch.
+
 - Check WASM job arguments, JSON conversions, byte and integer key marks, and both
   text and binary sources at the 16 KiB inline limit.
 

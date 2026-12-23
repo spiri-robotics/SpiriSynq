@@ -350,8 +350,10 @@ def run(op: dict) -> None:
         say("value", getattr(getattr(objects[op["name"]], op["field"]), op["sub"]))
     elif kind == "hooks":
         # What the Python hooks read since last asked, and the asking clears the list.
-        say("hooks", HOOKS.copy())
-        HOOKS.clear()
+        # A callback may append while the report is being sent. Only drain this batch.
+        batch = HOOKS.copy()
+        del HOOKS[: len(batch)]
+        say("hooks", batch)
     elif kind == "call":
         method = getattr(objects[op["name"]], op["method"])
         result = method(**native(op.get("args", {})))

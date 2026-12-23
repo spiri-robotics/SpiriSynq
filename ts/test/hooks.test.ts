@@ -283,6 +283,8 @@ test("a struct's field sends its own sample, and Python reads it", async () => {
   await ask({ op: "alive", name: "pp", alive: true }, "alive");
   // The field is on demand: its owner publishes it only while someone asks for it by name.
   await ask({ op: "subscribe", name: "pp", field: "jpeg/data" });
+  // Python has requested the subscription. Wait for the publisher to see it too.
+  await until(() => (owner as any).synq.hasListeners("jpeg/data"));
 
   (owner as any).jpeg.quality = 90;
   (owner as any).jpeg.data = new Uint8Array([0xff, 0xd8, 3]);
