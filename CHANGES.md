@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+### Fixes
+
+- State fetches accept different versions of the owner's type and its bases, using the
+  same identity comparison as discovery. Unrelated types still get a `wrong type` reply.
+- Python finds editable distributions whose import name differs from their project name
+  when a recorded `.pth` path points to the module. Explicit `synq_type_id` still wins.
+- The Python migration guide lists the limits of RC2's raw Zenoh access.
+
 ## 1.0.0rc2
 
 Install the candidate with `pip install spirisynq==1.0.0rc2` or `npm install spirisynq@next`.

@@ -27,7 +27,9 @@ urn:pypi:spiricamera:0.3.4:spiricamera.camera.Camera
 
 The import path is the one you'd use to import the class. Unreleased code, such as an editable
 install or local changes, uses the same form with whatever version the installed package
-reports.
+reports. If an editable install uses a different name for the distribution and the import,
+SpiriSynq can also identify the distribution from a path in its `.pth` file. For example,
+a distribution called `expose-synq` can provide the module `synq_expose.fs`.
 
 ### Types that aren't in a PyPI package
 

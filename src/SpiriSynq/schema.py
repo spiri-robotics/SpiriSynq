@@ -19,8 +19,10 @@ import importlib.metadata
 import inspect
 import json
 import re
+import sys
 import types as _types
 import typing
+from pathlib import Path
 from typing import Any, Literal, NewType, Union, get_args, get_origin
 
 from psygnal.containers import EventedDict, EventedList, EventedSet
@@ -66,6 +68,33 @@ BYTES = {"type": "string", "contentEncoding": "base64", "x-yaml-tag": "!!binary"
 # --- type identity --------------------------------------------------------------------------
 
 
+def _editable_distribution(module: str) -> str | None:
+    """Match a loaded module to an editable install whose RECORD lists only a .pth file."""
+    source = getattr(sys.modules.get(module), "__file__", None)
+    if not source:
+        return None
+    source = Path(source).resolve()
+    for dist in importlib.metadata.distributions():
+        if not getattr(getattr(dist.origin, "dir_info", None), "editable", False):
+            continue
+        for entry in dist.files or ():
+            if entry.suffix != ".pth":
+                continue
+            path = Path(entry.locate())
+            with contextlib.suppress(OSError, UnicodeError):
+                for line in path.read_text(encoding="utf-8").splitlines():
+                    # Only inspect path entries. Never execute a .pth import hook.
+                    if not line or line.startswith(("#", "import ", "import\t")):
+                        continue
+                    target = path.parent.joinpath(line.rstrip(), *module.split("."))
+                    if source in (
+                        target.with_suffix(".py").resolve(),
+                        (target / "__init__.py").resolve(),
+                    ):
+                        return dist.name
+    return None
+
+
 def type_id(cls: type) -> str:
     """The `$id` of a syncable type: from its own `synq_type_id`, or its PyPI distribution.
 
@@ -78,7 +107,9 @@ def type_id(cls: type) -> str:
     module = cls.__module__
     top = module.split(".", 1)[0]
     names = importlib.metadata.packages_distributions().get(top, [])
-    for name in [*names, top]:  # an editable install names no packages: try the module's own
+    if not names and (editable := _editable_distribution(module)):
+        names = [editable]
+    for name in [*names, top]:
         try:
             dist = importlib.metadata.distribution(name)
         except importlib.metadata.PackageNotFoundError:

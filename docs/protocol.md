@@ -184,9 +184,9 @@ GET myhost/probe/sr_rehydrate
 - With the selector parameter `field=<key>` (`sr_rehydrate?field=@frame`), the owner answers with
   that one on-demand field's last value instead.
 - The request names the type it wants, as a selector parameter: `type=<the $id>`, version included.
-  An owner answers only when that id is its own `$id` or sits in its `x-bases`. Another type at the
-  same topic refuses the fetch and sends no field values, so a mirror never fills its fields from a
-  foreign object:
+  The owner compares the requested identity with its own `$id` and each of its `x-bases`.
+  As in discovery, PyPI and UUID identities match across versions. Other URIs must match
+  exactly. An unrelated type at the same topic refuses the fetch and sends no field values.
 
 ```
 GET myhost/probe/sr_rehydrate?type=urn:uuid:6f1c2a9e-4b7d-4e2a-9c1f-3d8b5e0a7c42:1
@@ -394,9 +394,9 @@ An owner of an object at `T`:
 - [ ] Declare the liveliness token `T/sr_alive/<zid>`.
 - [ ] Answer `T/sr_rehydrate`, `T/sr_metadata` and `T/sr_object_schema`, and the `<type>` mounts
   for the type and each base.
-- [ ] Answer a state fetch that names a type (`sr_rehydrate?type=<id>`) only when `<id>` is the
-  type's `$id` or one of its `x-bases`. Otherwise answer with a `wrong type` error reply, and send
-  no field values.
+- [ ] Answer a state fetch that names a type (`sr_rehydrate?type=<id>`) when its identity
+  matches the type or a base, ignoring PyPI and UUID versions. Otherwise answer with a
+  `wrong type` error reply and send no field values.
 - [ ] Answer each remote method on its key; end each successful answer with a done reply.
 - [ ] If the type has code over 16 KiB, answer `T/sr_code/<hex>`.
 

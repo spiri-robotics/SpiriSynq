@@ -174,11 +174,6 @@ pub(crate) fn type_parameter(parameters: &str) -> Option<String> {
     found.next().map(str::to_owned)
 }
 
-/// Whether this owner answers what was asked for: it is that type, or derives from it.
-pub(crate) fn serves(id: &TypeId, bases: &[TypeId], asked: &str) -> bool {
-    id.as_str() == asked || bases.iter().any(|b| b.as_str() == asked)
-}
-
 /// The types an owner serves, as one string for a message that names them.
 pub(crate) fn served_ids(id: &TypeId, bases: &[TypeId]) -> String {
     std::iter::once(id.as_str())

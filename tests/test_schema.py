@@ -1,6 +1,8 @@
 """The schema of a syncable type, as the core reads it (format 3)."""
 
 import enum
+import importlib
+import sys
 from collections.abc import AsyncIterator, Generator, Iterator
 from dataclasses import dataclass, field
 from typing import Annotated, Any, Literal, TypedDict
@@ -273,6 +275,39 @@ def test_type_ids():
     assert type_id(Full) == "urn:example:thing"
     with pytest.raises(TypeError, match="no type identity"):
         type_id(Unnamed)
+    with pytest.raises(TypeError, match="no type identity"):
+        type_id(type("Dynamic", (), {"__module__": "uninstalled_example.fs"}))
+
+
+def test_editable_distribution_with_a_different_import_name(tmp_path, monkeypatch):
+    site = tmp_path / "site"
+    info = site / "expose_synq-0.3.1.dist-info"
+    info.mkdir(parents=True)
+    (info / "METADATA").write_text("Name: expose-synq\nVersion: 0.3.1\n")
+    (info / "direct_url.json").write_text(
+        '{"dir_info":{"editable":true},"url":"' + tmp_path.as_uri() + '"}'
+    )
+    (info / "RECORD").write_text("expose_synq.pth,,\n")
+    (site / "expose_synq.pth").write_text("# generated\nimport not_executed\n../src\n")
+    package = tmp_path / "src" / "synq_expose"
+    package.mkdir(parents=True)
+    (package / "__init__.py").write_text("class Root: pass\n")
+    (package / "fs.py").write_text("class FsRead: pass\n")
+    monkeypatch.syspath_prepend(str(site))
+    monkeypatch.syspath_prepend(str(package.parent))
+    try:
+        fs = importlib.import_module("synq_expose.fs")
+        assert type_id(fs.FsRead) == "urn:pypi:expose-synq:0.3.1:synq_expose.fs.FsRead"
+        assert (
+            type_id(sys.modules["synq_expose"].Root)
+            == "urn:pypi:expose-synq:0.3.1:synq_expose.Root"
+        )
+        (site / "expose_synq.pth").write_text("../other\n")
+        with pytest.raises(TypeError, match="no type identity"):
+            type_id(fs.FsRead)
+    finally:
+        sys.modules.pop("synq_expose.fs", None)
+        sys.modules.pop("synq_expose", None)
 
 
 def test_json_values():

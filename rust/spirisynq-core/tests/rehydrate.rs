@@ -491,6 +491,38 @@ properties:
 "##;
 
 #[test]
+fn a_different_version_of_the_owner_or_a_base_receives_the_state() {
+    let (mut net, owner) = with_owner(ObjectOptions::default());
+    net.session(0)
+        .set_field(owner, "voltage", v("12.5"))
+        .unwrap();
+    net.run();
+    for schema in [
+        BATTERY.replace("spiri-robot:1.0:", "Spiri_Robot:2.0:"),
+        CELL.replace("7c42:7", "7C42:8"),
+    ] {
+        let session = net.add_session();
+        let mirror = net
+            .session(session)
+            .create_mirror(
+                "robot/battery",
+                schema_from(&schema),
+                ObjectOptions::default(),
+            )
+            .unwrap();
+        let got = settle(&mut net);
+        assert!(got[session].contains(&Notice::Rehydrated {
+            object: mirror,
+            complete: true
+        }));
+        assert_eq!(
+            net.session(session).field(mirror, "voltage"),
+            Ok(Some(&v("12.5")))
+        );
+    }
+}
+
+#[test]
 fn a_wrong_type_serving_the_topic_is_bad_data() {
     let (mut net, _owner) = with_owner(ObjectOptions::default());
     net.add_session();

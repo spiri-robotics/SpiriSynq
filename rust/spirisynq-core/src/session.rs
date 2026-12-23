@@ -1405,19 +1405,16 @@ impl Session {
                 let topic = obj.topic.clone();
                 let mut replies = Vec::new();
                 let one = wire::field_parameter(&parameters);
-                if let Some(asked) = wire::type_parameter(&parameters) {
-                    let wrong = !wire::serves(obj.schema.id(), obj.schema.bases(), &asked);
-                    let message = wrong.then(|| {
-                        format!(
-                            "{} serves {}, not {asked}",
-                            topic,
-                            wire::served_ids(obj.schema.id(), obj.schema.bases())
-                        )
-                    });
-                    if let Some(message) = message {
-                        self.end_with_error(query, "wrong type", &message);
-                        return;
-                    }
+                if let Some(asked) = wire::type_parameter(&parameters)
+                    && !asked.parse().is_ok_and(|id| obj.schema.is_a(&id))
+                {
+                    let served = wire::served_ids(obj.schema.id(), obj.schema.bases());
+                    self.end_with_error(
+                        query,
+                        "wrong type",
+                        &format!("{topic} serves {served}, not {asked}"),
+                    );
+                    return;
                 }
                 if let Some(path) = &one {
                     // An on-demand field's last value, for a mirror that just subscribed to it.

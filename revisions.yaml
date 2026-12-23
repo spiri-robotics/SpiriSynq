@@ -195,3 +195,10 @@ revisions:
       a copy one mirror however many fields name it.
     author: Spiri Robotics
     draft: true
+  - revision: "0.26"
+    date: 2026-12-23
+    summary: >-
+      Explain how state fetches match type identities across versions, how editable installs
+      supply type IDs and which raw Zenoh operations Python exposes in RC2.
+    author: Spiri Robotics
+    draft: true
