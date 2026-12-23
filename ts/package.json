@@ -1,6 +1,6 @@
 {
   "name": "spirisynq",
-  "version": "1.0.0-rc.1",
+  "version": "1.0.0-rc.2",
   "description": "Python and TypeScript objects kept in sync across processes, machines and languages over Zenoh",
   "license": "MIT",
   "type": "module",

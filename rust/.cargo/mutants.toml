@@ -1,0 +1,13 @@
+# cargo-mutants' settings. Run it with `make mutants`, which runs it in a container
+# (rust/mutants/run.sh says which crates).
+
+# A mutant is tested by its own crate's tests.
+test_workspace = false
+
+# Every test binary of a mutated build starts through this runner, which refuses outside a
+# container. Running `cargo mutants` by hand on the host fails its baseline before any mutant
+# runs. The runner doesn't cover doctests; none of the crates mutated have any.
+additional_cargo_args = [
+    "--config",
+    "target.'cfg(all())'.runner = ['sh', '-c', 'if [ -e /.dockerenv ] || [ -e /run/.containerenv ]; then exec \"$@\"; fi; echo \"mutants: refusing to run a test outside a container; run make mutants\" >&2; exit 97', 'container-guard']",
+]

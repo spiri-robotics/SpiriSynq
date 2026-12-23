@@ -1,0 +1,34 @@
+# Mutation testing before a release. pypi-publish.yml and npm-publish.yml call this workflow on a
+# `vX.Y.Z` tag, and their publish jobs need it: a tag whose tests miss a mutant publishes nothing.
+# Fix the tests and tag a new release candidate.
+#
+# `make mutants` is the same run a laptop does, in the same container (rust/mutants/Dockerfile).
+# Shards run in parallel; each one builds the image and runs a baseline of its own.
+name: Mutants
+
+on:
+  workflow_call:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  mutants:
+    name: shard ${{ matrix.shard }}/4
+    runs-on: ubuntu-latest
+    timeout-minutes: 180
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [0, 1, 2, 3]
+    steps:
+      - uses: actions/checkout@v7
+      - name: Test the mutants
+        run: make mutants MUTANTS_ARGS="--shard ${{ matrix.shard }}/4"
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: mutants-${{ matrix.shard }}
+          path: .mutants/mutants.out
+          if-no-files-found: ignore

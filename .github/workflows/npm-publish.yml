@@ -14,6 +14,7 @@
 # the only job in the `npm` environment. Both jobs build: provenance is attested from the tree the
 # publish runs in, so the tarball isn't passed between jobs as an artifact.
 #
+# RC2 is PyPI-only. Still build and check its npm tarball.
 # One-time setup, in this order:
 #   1. Repository settings > Environments: add `npm`.
 #   2. npm: the package `spirisynq` (checked unclaimed on 2026-12-03) and its Trusted Publisher page:
@@ -66,33 +67,39 @@ jobs:
           registry-url: "https://registry.npmjs.org"
       - name: Check the tag against both package versions
         id: versions
-        run: |
-          eval "$(python3 scripts/check_ts_version.py "${{ inputs.tag || github.ref_name }}")"
-          echo "npm_version=$npm_version" >> "$GITHUB_OUTPUT"
-          echo "dist_tag=$dist_tag" >> "$GITHUB_OUTPUT"
+        env:
+          RELEASE_TAG: ${{ inputs.tag || github.ref_name }}
+        run: python3 scripts/check_ts_version.py "$RELEASE_TAG" >> "$GITHUB_OUTPUT"
       - name: Build the browser core and the package
         run: |
           make ts-build
           cd ts && npm run build
       - name: Pack and check the tarball
         run: |
-          cd ts
           mkdir -p /tmp/tarball
-          tarball=$(npm pack --pack-destination /tmp/tarball --silent)
-          python3 scripts/check_npm_tarball.py "/tmp/tarball/$tarball" | tee /tmp/pack.txt
-          echo "### What \`$tarball\` carries" >> "$GITHUB_STEP_SUMMARY"
-          echo '```' >> "$GITHUB_STEP_SUMMARY"
-          cat /tmp/pack.txt >> "$GITHUB_STEP_SUMMARY"
-          echo '```' >> "$GITHUB_STEP_SUMMARY"
+          tarball=$(cd ts && npm pack --pack-destination /tmp/tarball --silent)
+          python3 scripts/check_npm_tarball.py "/tmp/tarball/$tarball" > /tmp/pack.txt
+          {
+            echo "### What \`$tarball\` carries"
+            echo '```'
+            cat /tmp/pack.txt
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
       - name: Preview the publish (manual runs only)
         if: github.event_name == 'workflow_dispatch'
         env:
           DIST_TAG: ${{ steps.versions.outputs.dist_tag }}
         run: cd ts && npm publish --dry-run --access public --tag "$DIST_TAG"
 
+  # Mutation testing (mutants.yml): a tag publishes only if the tests catch every mutant. A
+  # manual run publishes nothing, so it doesn't wait for it.
+  mutants:
+    if: github.event_name == 'push' && github.ref_name != 'v1.0.0rc2'
+    uses: ./.github/workflows/mutants.yml
+
   publish:
-    needs: pack
-    if: github.event_name == 'push'
+    needs: [pack, mutants]
+    if: github.event_name == 'push' && github.ref_name != 'v1.0.0rc2'
     environment: npm
     runs-on: ubuntu-latest
     permissions:

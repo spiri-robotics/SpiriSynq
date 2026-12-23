@@ -535,8 +535,21 @@ fn lazy_fields_publish_only_to_listeners() {
         net.trace().last().unwrap(),
         "0 put robot/battery/image application/yaml b"
     );
+    // A disconnect updates matching only once, without subsequent undeclarations.
+    net.add_session();
+    net.session(2)
+        .create_mirror("robot/battery", battery(), ObjectOptions::default())
+        .unwrap();
+    net.run();
     net.session(1).close(mirror).unwrap();
     net.run();
+    assert_eq!(net.session(0).has_listeners(owner, Some("image")), Ok(true));
+    net.disconnect(2);
+    net.run();
+    assert_eq!(
+        net.session(0).has_listeners(owner, Some("image")),
+        Ok(false)
+    );
     assert!(notices(net.session(0)).contains(&Notice::Listeners {
         object: owner,
         path: "image".into(),

@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+## 1.0.0rc2
+
+This candidate ships on PyPI only. The TypeScript package is available from source.
+
 ### Features
 
 - **Callbacks off the network thread.** `Session(executor=...)` (by default, a thread pool of
@@ -275,6 +279,9 @@
 
 ### Tests
 
+- Exercise wildcard boundaries, pending requests and listener changes on disconnect,
+  and Python stub generation for nullable links and tagged structures.
+
 - **The pty tests wait for the shell, not the clock.** `type_into` read for a fixed 1.5 seconds
   after each Tab; on a loaded runner the completion server was still answering, so the keys raced a
   redisplay and two bash cases failed only in CI. It reads until the shell goes quiet instead, with
@@ -457,6 +464,13 @@
   error a closed object gives is #d50ea77's to decide (#5987683).
 
 ### Internal
+
+- **Mutation testing gates release candidates and stable releases.** PyPI and npm require
+  all four Docker shards to pass for the YAML, schema and core crates. Run `make mutants`
+  locally to check the same code without network access during mutation testing.
+- The npm workflow checks both versions before packing and validates the tarball from
+  the repository root. Python and Rust test formatting now matches CI.
+
 - **The prose job reads files, not the pull request's diff.** It ran Vale through an action
   whose annotations come from reviewdog, which fetches the diff to decide what to report; the
   API refuses a large one (`406 Sorry, the diff exceeded`), so a branch with a big diff showed
@@ -495,7 +509,7 @@
   to v0.6.0. They say 1.0 and 0.x now, and the old docs directory is `docs-0.x/`. The tag of the
   1.0.0rc1 release keeps its own name; only the prose changes.
 
-## 1.0.0rc1## 1.0.0rc1## 1.0.0rc1## 1.0.0rc1## 1.0.0rc1## 1.0.0rc1
+## 1.0.0rc1
 
 ### Features
 

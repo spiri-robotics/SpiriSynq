@@ -68,3 +68,6 @@ ts/pkg/
 ts/pkg-gen/
 ts/dist/
 *.tsbuildinfo
+
+# Mutation testing output (`make mutants`).
+/.mutants/

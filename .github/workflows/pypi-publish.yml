@@ -230,9 +230,14 @@ jobs:
           smoke-venv/bin/python -m pip install dist/*.tar.gz
           smoke-venv/bin/python scripts/smoke_wheel.py
 
+  # Mutation testing (mutants.yml): a tag publishes only if the tests catch every mutant.
+  mutants:
+    if: startsWith(github.ref, 'refs/tags/v')
+    uses: ./.github/workflows/mutants.yml
+
   publish:
     if: startsWith(github.ref, 'refs/tags/v')
-    needs: [version, linux, macos, windows, sdist, smoke, smoke-musl, smoke-sdist]
+    needs: [version, linux, macos, windows, sdist, smoke, smoke-musl, smoke-sdist, mutants]
     runs-on: ubuntu-latest
     environment: pypi
     permissions:

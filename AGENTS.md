@@ -20,6 +20,10 @@ with `uv` (`uv.lock` is committed). Generated from the SpiriProjectTemplates cop
   a debug build installed) before running the Python tests, and run them with
   `uv run --no-sync`: a plain `uv run` rebuilds it outside the nix shell, where the Rust
   compiler is too old.
+- Mutation testing: `make mutants` runs cargo-mutants on the crates `rust/mutants/run.sh` lists,
+  in Docker (no network, the checkout read-only). Mutated code must never run on the host:
+  `rust/.cargo/mutants.toml` makes every test binary refuse outside a container. Every tag runs
+  it (`.github/workflows/mutants.yml`), and nothing publishes if a mutant is missed.
 - The TypeScript package and the browser core: `nix develop .#rust -c make ts-build` builds the wasm
   core into `ts/pkg` (`ts/build-core.sh`: `cargo build --profile wasm`, `wasm-bindgen`, `wasm-opt -Oz`)
   and installs `ts/node_modules`; `make ts-test` builds it and runs the package's tests, which drive

@@ -6,7 +6,7 @@
 # point at it: make VALE=/path/to/vale lint-docs
 VALE ?= vale
 
-.PHONY: help check lint format test docs docs-serve pdf lint-docs clean rust-lint rust-test interpreters ts-prototype ts-build ts-test
+.PHONY: help check lint format test docs docs-serve pdf lint-docs clean rust-lint rust-test mutants interpreters ts-prototype ts-build ts-test
 
 help:
 	@echo "make check       lint and test and build docs, as CI does"
@@ -15,6 +15,7 @@ help:
 	@echo "make test        run pytest"
 	@echo "make rust-lint   cargo fmt --check and clippy, for the Rust core"
 	@echo "make rust-test   Rust tests, failing below 100% line and function coverage"
+	@echo "make mutants     mutation testing of the Rust core, in Docker (before every tag)"
 	@echo "make interpreters rebuild the WASM interpreters spirisynq-extism bundles (needs Nix)"
 	@echo "make ts-prototype type-check the TypeScript API's prototype (needs Nix)"
 	@echo "make ts-build    build the browser core and the generator core into ts/ and install ts/'s npm packages (needs Nix)"
@@ -59,6 +60,26 @@ rust-test:
 		&& uv run --no-sync python coverage_gate.py target/lcov.info target/coverage.json) || status=$$?; \
 	uvx maturin develop --uv --locked -q; exit $$status
 
+# Mutation testing with cargo-mutants, in the Docker image rust/mutants/Dockerfile builds. CI runs it
+# on every tag and publishes nothing until it passes. The mutated code runs with no network, the
+# checkout mounted read-only, a throwaway work volume, and no capabilities. The only volume that
+# persists is the dependency cache. Results land in .mutants/mutants.out. cargo-mutants arguments
+# go in MUTANTS_ARGS, e.g. MUTANTS_ARGS="--file spirisynq-core/src/keyexpr.rs" or "--shard 0/4".
+MUTANTS_IMAGE ?= spirisynq-mutants
+MUTANTS_JOBS ?= 2
+MUTANTS_MEMORY ?= 12g
+MUTANTS_ARGS ?=
+MUTANTS_DOCKER = --rm --user $(shell id -u):$(shell id -g) -e HOME=/work --read-only --tmpfs /tmp \
+	--cap-drop ALL --security-opt no-new-privileges --pids-limit 4096 -v "$(CURDIR)":/src:ro \
+	-v spirisynq-mutants-cargo:/cargo -v /work
+
+mutants:
+	docker build -q -t $(MUTANTS_IMAGE) rust/mutants >/dev/null
+	docker run $(MUTANTS_DOCKER) $(MUTANTS_IMAGE) fetch
+	rm -rf .mutants && mkdir .mutants
+	docker run $(MUTANTS_DOCKER) --network none --memory $(MUTANTS_MEMORY) -e MUTANTS_JOBS=$(MUTANTS_JOBS) \
+		-v "$(CURDIR)/.mutants":/out $(MUTANTS_IMAGE) run $(MUTANTS_ARGS)
+
 docs:
 	uv run --group docs sphinx-build -W --keep-going -b html docs docs/_build/html
 
@@ -78,7 +99,7 @@ lint-docs:
 
 
 clean:
-	rm -rf docs/_build dist .pytest_cache .ruff_cache .coverage htmlcov rust/target
+	rm -rf docs/_build dist .mutants .pytest_cache .ruff_cache .coverage htmlcov rust/target
 
 # The interpreters spirisynq-extism bundles, built from pinned sources with pinned tools
 # (rust/spirisynq-extism/interpreters/default.nix) and committed. The build is reproducible: CI

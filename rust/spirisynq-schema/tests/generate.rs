@@ -97,6 +97,7 @@ $defs:
   Gps:
     type: object
     x-yaml-tag: "!Gps"
+    required: [latitude]
     x-sync: fields
     properties:
       latitude: {type: number, x-priority: interactive_high}
@@ -508,4 +509,16 @@ fn embedded_text_reads_back_as_it_was() {
         module.contains(r#"read_schema_text('''{"title": "it\'s\\n\\u0001"}''')"#),
         "{module}"
     );
+}
+
+#[test]
+fn nullable_link_to_an_already_generated_type() {
+    let camera = linking(1, "Camera", &[]);
+    let body = format!(
+        "properties:\n  lens: {{type: [string, \"null\"], x-yaml-tag: \"!Link\", x-link: \"{}\"}}\n",
+        id(1)
+    );
+    let generated = ok(Lang::Python, &[camera, schema(2, "_Sensor", &body)]);
+    assert!(file(&generated, "_sensor.py").contains("from .camera import Camera"));
+    assert!(lines(file(&generated, "_sensor.pyi")).contains(&"lens: Camera | None = ..."));
 }

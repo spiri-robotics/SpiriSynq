@@ -114,6 +114,7 @@ fn a_getter_that_dies() {
         .unwrap();
     net.session(0).finish(call.query).unwrap();
     net.clear_trace();
+    net.expire_requests();
     net.run();
     assert_eq!(net.trace(), [] as [&str; 0]);
     assert_eq!(notices(net.session(1)), []);

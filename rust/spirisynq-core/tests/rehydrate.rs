@@ -516,8 +516,10 @@ fn a_wrong_type_serving_the_topic_is_bad_data() {
     // Nothing of the wrong type arrives, and the fetch ends short: no field was ever applied.
     assert!(got.contains(&bad), "{got:?}");
     assert!(
-        !got.iter()
-            .any(|n| matches!(n, Notice::Incoming { .. } | Notice::Rehydrated { complete: true, .. })),
+        !got.iter().any(|n| matches!(
+            n,
+            Notice::Incoming { .. } | Notice::Rehydrated { complete: true, .. }
+        )),
         "{got:?}"
     );
 }

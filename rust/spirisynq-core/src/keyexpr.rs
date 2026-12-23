@@ -48,3 +48,11 @@ fn chunk(pattern: &str, key: &str) -> bool {
 pub(crate) fn verbatim(chunk: &str) -> bool {
     chunk.starts_with('@')
 }
+
+#[test]
+fn wildcard_parts_cannot_consume_verbatim_chunks_or_overlap() {
+    assert!(!includes("robot/*", "robot/@arm"));
+    assert!(includes("robot/@arm", "robot/@arm"));
+    assert!(includes("a$*bc$*d", "axxbcyyd"));
+    assert!(!includes("a$*bc$*bc", "abc"));
+}
