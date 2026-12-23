@@ -79,22 +79,17 @@ jobs:
           path: dist/
 
   macos:
-    # Reserve the ARM queue for the ARM wheel. Build each wheel on its own architecture.
-    runs-on: ${{ matrix.target == 'x86_64-apple-darwin' && 'macos-15-intel' || 'macos-15' }}
-    strategy:
-      fail-fast: false
-      matrix:
-        target: [x86_64-apple-darwin, aarch64-apple-darwin]
+    runs-on: macos-15-intel
     steps:
       - uses: actions/checkout@v7
       - uses: PyO3/maturin-action@v1
         with:
-          target: ${{ matrix.target }}
+          target: x86_64-apple-darwin
           rust-toolchain: ${{ env.RUST_TOOLCHAIN }}
           args: --release --locked --out dist
       - uses: actions/upload-artifact@v7
         with:
-          name: wheels-macos-${{ matrix.target }}
+          name: wheels-macos-x86_64-apple-darwin
           path: dist/
 
   windows:
@@ -152,10 +147,10 @@ jobs:
             artifact: wheels-linux-aarch64-2014
             runs_on: ubuntu-24.04-arm
             wheel: dist/spirisynq-*abi3-manylinux2014_aarch64*.whl
-          - name: macos-aarch64
-            artifact: wheels-macos-aarch64-apple-darwin
-            runs_on: macos-15
-            wheel: dist/spirisynq-*abi3-macosx_*_arm64.whl
+          - name: macos-x86_64
+            artifact: wheels-macos-x86_64-apple-darwin
+            runs_on: macos-15-intel
+            wheel: dist/spirisynq-*abi3-macosx_*_x86_64.whl
           - name: windows-x86_64
             artifact: wheels-windows
             runs_on: windows-latest

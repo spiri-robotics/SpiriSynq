@@ -12,7 +12,7 @@ pip install SpiriSynq
 ```
 
 SpiriSynq requires Python 3.13 or newer. The package ships the Rust core as a compiled extension,
-in wheels for Linux (glibc and musl, x86_64 and aarch64), macOS and Windows.
+in wheels for Linux (glibc and musl, x86_64 and aarch64), macOS (Intel) and Windows (x86_64).
 
 For a browser:
 

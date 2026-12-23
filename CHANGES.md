@@ -472,8 +472,9 @@ Install the candidate with `pip install spirisynq==1.0.0rc2` or `npm install spi
 
 ### Internal
 
-- Build the Intel macOS wheel on an Intel runner, leaving ARM runners for the ARM wheel
-  and its smoke test. Save the checked npm tarball for the first publication.
+- Build and smoke-test the macOS wheel on Intel. RC2 omits the Apple Silicon wheel.
+  Linux still ships wheels for both x86_64 and ARM64.
+- Save the checked npm tarball for the first publication.
 
 - Simplify key overlap checks for trailing wildcards and encode each key chunk after
   splitting multi-chunk arguments. Tests check for overlap in either declaration order.
