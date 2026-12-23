@@ -1,55 +1,119 @@
-import zenoh
-import socket
+"""`Session`: one connection to the zenoh network, with the SpiriSynq core on it.
+
+Most programs use the default session, `current_session.get()`, opened on first use. Open your
+own for a custom zenoh configuration, or to join several networks from one process.
+
+Threads: the core's notices come out on a *pump* thread, which hands replies to the calls
+waiting for them, and never runs user code. Each object's other notices (field changes, and
+with them signals and callbacks) go to a *strand* of its own: they're handled one at a time, in
+order, on the session's executor, or on its asyncio loop if it has one. Different objects'
+strands run in parallel on an executor. A remote method call takes its turn on its object's
+strand too, so it runs after the changes that came before it, but the strand only starts it:
+calls run concurrently, `async def` ones on the loop if there is one, others on the executor.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import atexit
+import collections
+import concurrent.futures
+import contextlib
+import json
 import os
-from pathlib import Path
-from deepdiff import DeepDiff, Delta
-from dataclasses import dataclass, field
-from typing import get_type_hints, get_origin, get_args
-from SpiriSynq.remote_callables import rpc_call
-from SpiriSynq.shutdown import register_session
-from SpiriSynq.codecs import Codec, BUILTIN_CODECS
-from SpiriSynq.serializer import SessionSerializer
-from SpiriSynq.link import Link
-from loguru import logger
+import queue
+import socket
+import threading
+import time
 import weakref
-from contextvars import ContextVar
-from contextlib import contextmanager
-from collections import defaultdict
-from psygnal.containers import EventedList, EventedDict, EventedSet
+from collections.abc import AsyncIterator, Iterator
+from pathlib import Path
+from typing import TYPE_CHECKING, Any
+
+from loguru import logger
+
+from SpiriSynq import _core
+from SpiriSynq.link import check_topic
+
+if TYPE_CHECKING:
+    from SpiriSynq.syncable_objects import SyncableObject
+
+_BATCH = 1024  # the most changes the pump reads before handing them out
+
+_REQUEST_NOTICES = (_core.Reply, _core.RequestEnded, _core.Discovered, _core.SchemaFetched)
 
 
-def _represent_evented_list(representer, data):
-    return representer.represent_sequence("!EventedList", list(data))
+class _Strand:
+    """One object's notices, handled one at a time and in order.
+
+    SpiriSynq is lossy by design: a field's change still waiting here is dropped when a newer
+    one for the same field arrives, so a slow handler skips to the latest value. Nothing else is
+    dropped: not calls, liveliness or bad data, nor a sample for a field with its own
+    `after_receive`, which may build one value from several. Calls and the end of a state fetch
+    are barriers: a change waiting before one isn't replaced by a change after it, so a call
+    sees what came before it, and a fresh mirror's state is whole when it's ready.
+
+    Each notice waits in a one-item list, emptied when it's handled or dropped. `scheduled` is
+    whether a run is queued on the executor or loop; `owner` is the thread handling the
+    notices now, if any.
+    """
+
+    __slots__ = ("latest", "notices", "owner", "scheduled", "waiting")
+
+    def __init__(self):
+        self.notices: collections.deque[list] = collections.deque()
+        self.latest: dict[str, list] = {}  # each field's newest change since the last barrier
+        self.waiting = 0
+        self.owner: threading.Thread | None = None
+        self.scheduled = False
+
+    def __bool__(self) -> bool:
+        return self.waiting > 0
+
+    def push(self, notice) -> None:
+        slot = [notice]
+        field = _droppable(notice)
+        if field is None:
+            if _barrier(notice):
+                self.latest.clear()
+        else:
+            older = self.latest.get(field)
+            if older is not None and older[0] is not None:
+                older[0] = None
+                self.waiting -= 1
+            self.latest[field] = slot
+        self.notices.append(slot)
+        self.waiting += 1
+
+    def pop(self):
+        """The next notice to handle, or None."""
+        while self.notices:
+            slot = self.notices.popleft()
+            notice, slot[0] = slot[0], None
+            if notice is not None:
+                self.waiting -= 1
+                return notice
+        self.latest.clear()
+        return None
 
 
-def _construct_evented_list(constructor, node):
-    return EventedList(constructor.construct_sequence(node, deep=True))
+def _barrier(notice) -> bool:
+    """Whether no change waiting before `notice` may be replaced by one after it."""
+    return isinstance(notice, _core.Call | _core.Rehydrated)
 
 
-def _represent_evented_dict(representer, data):
-    return representer.represent_mapping("!EventedDict", dict(data))
+def _droppable(notice) -> str | None:
+    """The field a notice is a droppable change of, if it is one."""
+    if isinstance(notice, _core.Incoming) and not isinstance(notice.data, _core.Sample):
+        return notice.path
+    return None
 
-
-def _construct_evented_dict(constructor, node):
-    return EventedDict(constructor.construct_mapping(node, deep=True))
-
-
-def _represent_evented_set(representer, data):
-    return representer.represent_sequence("!EventedSet", list(data))
-
-
-def _construct_evented_set(constructor, node):
-    return EventedSet(constructor.construct_sequence(node, deep=True))
 
 def _default_base_topic() -> str:
     if (override := os.getenv("SPIRI_SYNQ_BASE_TOPIC")) is not None:
         return override
-    # Prefer /etc/spirisynq_base_topic (the host's /etc/hostname, bind-
-    # mounted here by our compose templates rather than over the
-    # container's own /etc/hostname, which would break hostname/etc-hosts
-    # consistency for anything else in the container) over
-    # socket.gethostname(): inside a container the kernel hostname is
-    # per-container, not per-UAV, so it drifts from the host's.
+    # The host's /etc/hostname, bind-mounted here into containers: a container's own
+    # hostname is per container, not per machine.
     try:
         if name := Path("/etc/spirisynq_base_topic").read_text().strip():
             return name
@@ -58,365 +122,456 @@ def _default_base_topic() -> str:
     return socket.gethostname()
 
 
-@dataclass
-class Session:
-    """A connection to the Zenoh network.
+class _DefaultSession:
+    """What `Session.as_default()` returns: enter it to make one session the default.
 
-    Most applications use the module-level default session created at import time
-    and never construct a ``Session`` directly. You only need to create one explicitly
-    if you want to connect with custom Zenoh config, or to connect to multiple
-    independent Zenoh networks from the same process.
-
-    The session opens a Zenoh peer connection on construction and closes it on
-    garbage collection. For deterministic cleanup, call :meth:`close` explicitly.
-
-    Example — custom config::
-
-        import zenoh
-        from SpiriSynq.session import Session
-
-        config = zenoh.Config.from_file("zenoh.json5")
-        session = Session(config=config)
-        counter = Counter("myapp/counter", synq_session=session, synq_authoritive=True)
-
-    Example — multiple sessions::
-
-        session_a = Session()
-        session_b = Session()
-
-        with session_b.as_default():
-            # Objects created here use session_b
-            mirror = Counter.from_topic("myhost/myapp/counter")
+    Entered without a `with` block - `session.as_default().__enter__()`, as a process that sets
+    its session once at start-up writes it - the session stays the default. A generator-based
+    context manager runs its `finally` clause as soon as nothing holds the object, and undoes what
+    the caller asked for: objects then use an implicitly opened session, on that host's name.
     """
 
-    config: zenoh.Config = field(default_factory=zenoh.Config)
-    """Zenoh configuration. Defaults to peer-mode auto-discovery with no router."""
-    base_topic: str = field(default_factory=_default_base_topic)
-    """Topic prefix prepended to all authoritative objects on this session.
-    Defaults to, in order: the ``SPIRI_SYNQ_BASE_TOPIC`` environment variable, the
-    contents of ``/etc/spirisynq_base_topic`` (e.g. the host's ``/etc/hostname``
-    bind-mounted into a container), then the hostname."""
-    type_registry: SessionSerializer = field(default_factory=SessionSerializer)
-    """YAML serialiser/deserialiser used for all payloads on this session.
-    Types are registered here by :meth:`register_type_recursive`."""
-    zenoh_session: zenoh.Session = field(init=False)
-    """The underlying Zenoh session. Available after construction."""
-    objects: weakref.WeakValueDictionary = field(
-        default_factory=weakref.WeakValueDictionary
-    )
-    """Weak map of ``absolute_path → SyncableObject`` for all live objects on this session."""
-    _sequence_number_for_source: dict[tuple, int] = field(default_factory=lambda: defaultdict(int))
-    """Next ``source_sn`` per source entity, keyed by ``(zid, eid)``. See :meth:`source_info`."""
-    _codecs: list = field(default_factory=list, repr=False)
-    """Custom codecs registered via :meth:`register_codec`."""
-    _generic_classes: dict = field(default_factory=dict, repr=False)
-    """Cache of tag-tuple -> synthesized class, populated by :meth:`from_topic_untyped`."""
+    def __init__(self, session: Session):
+        self.session = session
+        self.token: Any = None
 
-    @contextmanager
-    def as_default(self: "Session"):
-        """Context manager that makes this session the default for the current thread/task.
+    def __enter__(self) -> Session:
+        self.token = current_session.set(self.session)
+        return self.session
 
-        Any ``SyncableObject`` constructed inside the block that does not pass
-        ``synq_session=`` explicitly will use this session instead of the
-        module-level default.
+    def __exit__(self, *_: object) -> None:
+        current_session.reset(self.token)
 
-        Can also be used as a plain context manager around a block of code::
 
-            session2 = Session()
-            with session2.as_default():
-                mirror = Counter.from_topic("myhost/myapp/counter")
-                # mirror was created on session2
-        """
-        token = current_session.set(self)
-        try:
-            yield self
-        finally:
-            current_session.reset(token)
+class Session:
+    """A connection to the zenoh network.
 
-    def is_class_registered(self, cls):
-        """Return True if *cls* has been registered with this session's type registry."""
-        representer_registered = cls in self.type_registry.representer.yaml_representers
-        tag = getattr(cls, "yaml_tag", None)
-        constructor_registered = (
-            tag in self.type_registry.constructor.yaml_constructors if tag else False
+    `config` is zenoh's configuration, as a dict or JSON5 text; by default, zenoh's own
+    defaults (peer mode, finding peers by multicast). `call_timeout` is how long, in seconds, a
+    remote call waits when its method doesn't say.
+
+    `executor` is where field changes, signals and callbacks are delivered, and plain `def`
+    remote methods run: by default, a thread pool of the session's own. With `loop`, an asyncio
+    event loop, changes are delivered and `async def` remote methods run on that loop instead.
+    """
+
+    def __init__(
+        self,
+        config: dict | str | None = None,
+        *,
+        base_topic: str | None = None,
+        call_timeout: float = 10.0,
+        wasm_timeout: float = 1.0,
+        wasm_memory_mib: int = 64,
+        executor: concurrent.futures.Executor | None = None,
+        loop: asyncio.AbstractEventLoop | None = None,
+    ):
+        if config is None:
+            config = {}
+        if isinstance(config, dict):
+            config = json.dumps(config)
+        self.base_topic = base_topic if base_topic is not None else _default_base_topic()
+        self.call_timeout = call_timeout
+        self.node = _core.Node(config, wasm_timeout=wasm_timeout, wasm_memory_mib=wasm_memory_mib)
+        from SpiriSynq.callbacks import install_async_handlers
+
+        install_async_handlers()
+        self._lock = threading.RLock()
+        self._objects: weakref.WeakValueDictionary[_core.ObjectId, SyncableObject] = (
+            weakref.WeakValueDictionary()
         )
-        return representer_registered and constructor_registered
+        self._requests: dict[_core.RequestId, queue.SimpleQueue] = {}
+        self._strands: dict[_core.ObjectId, _Strand] = {}
+        self._delivered = threading.Condition(self._lock)
+        self._waiting = 0  # threads in `wait`, handling a strand's notices themselves
+        self._closed = threading.Event()
+        self._own_executor = executor is None
+        self.executor = executor or concurrent.futures.ThreadPoolExecutor(32, "SpiriSynq")
+        self.loop = loop
+        self._warned_off_loop = False
+        self._pump = threading.Thread(target=self._run_pump, name="SpiriSynq pump", daemon=True)
+        self._pump.start()
+        _live.add(self)
+        logger.debug(f"opened session {self.node.zid}")
+
+    @property
+    def zid(self) -> str:
+        """This session's zenoh id."""
+        return self.node.zid
+
+    def as_default(self) -> _DefaultSession:
+        """Make this the session objects use when they aren't given one, inside the block."""
+        return _DefaultSession(self)
 
     def resolve_topic(self, topic: str) -> str:
-        """Expand a leading ``.`` chunk to :attr:`base_topic` and validate the result.
+        """`topic` with a leading `.` chunk replaced by the base topic, checked.
 
-        ``./camera`` resolves to ``<base_topic>/camera`` and ``.`` alone to the base
-        topic itself, so ``./camera`` and ``myhost/camera`` name the same key. Topics
-        without a leading ``.`` are returned unchanged. ``.`` anywhere else, and
-        ``..`` anywhere, raise :class:`ValueError` — ``.`` is a valid literal Zenoh
-        chunk, so an unexpanded marker must never reach the network.
+        `./camera` is `<base_topic>/camera`. `ValueError` if the result isn't a topic.
         """
         chunks = topic.split("/")
         if chunks[0] == ".":
             chunks[0] = self.base_topic
         resolved = "/".join(chunks)
-        if {".", ".."} & set(resolved.split("/")):
+        try:
+            return check_topic(resolved)
+        except ValueError:
             raise ValueError(
-                f"Invalid topic {topic!r}: '.' is only allowed as the first chunk, '..' is not allowed"
-            )
-        try:
-            zenoh.KeyExpr(resolved)
-        except Exception as e:
-            raise ValueError(f"Invalid topic {topic!r}: {e}") from None
-        return resolved
+                f"Invalid topic {topic!r}: '.' is only allowed as the first chunk, and a topic "
+                f"has no empty chunks, '..', or any of '*$?#'"
+            ) from None
 
-    def from_topic(self, topic):
-        """Fetch and return the current state of an object at *topic* via ``sr_rehydrate``.
+    # --- objects --------------------------------------------------------------------------
 
-        The type must already be registered with this session (call
-        :meth:`register_type_recursive` first, or use ``SyncableObject.from_topic``
-        which handles registration automatically).
+    def _register(self, open_object, obj: SyncableObject) -> _core.ObjectId:
+        """Open an object in the core with `open_object()`, and route its notices to `obj`."""
+        with self._lock:
+            object_id = open_object()
+            self._objects[object_id] = obj
+        return object_id
 
-        Returns the deserialised object. The concrete type depends on the YAML tag
-        in the reply, so the return type is ``Any``. *topic* may be relative
-        (``./camera``); see :meth:`resolve_topic`.
-        """
-        topic = self.resolve_topic(topic)
-        new_obj = rpc_call(f"{topic}/sr_rehydrate", self)
-        return new_obj
+    def _object(self, object_id: _core.ObjectId) -> SyncableObject | None:
+        with self._lock:
+            return self._objects.get(object_id)
 
-    def from_topic_untyped(self, topic: str):
-        """Mirror an object at *topic* without its dataclass being importable here.
+    def _forget(self, object_id: _core.ObjectId) -> None:
+        with self._lock:
+            self._objects.pop(object_id, None)
+            self._strands.pop(object_id, None)
+        with contextlib.suppress(_core.SynqError):
+            self.node.close_object(object_id)
 
-        Discovers the object's field names (``sr_object_schema``) and wire type
-        tags (``sr_metadata``), synthesizes a matching ``SyncableObject``
-        subclass with every field typed ``object``, registers it for those
-        tags, and returns a mirror -- same as :meth:`from_topic`, but for
-        types this process never defined or imported (e.g. a peer written in
-        another language, or a dynamically-defined class on the authoritative
-        side).
+    # --- requests -------------------------------------------------------------------------
 
-        Nested custom dataclass fields still decode to whatever type tag they
-        carry on the wire; if that type also isn't registered here, decoding
-        those nested values will fail. Only the object's own top-level fields
-        are guaranteed to work generically.
-        """
-        from SpiriSynq.syncable_objects import make_generic_syncable_class
+    def _request_queue(self, request: _core.RequestId) -> queue.SimpleQueue:
+        with self._lock:
+            q = self._requests.get(request)
+            if q is None:
+                q = self._requests[request] = queue.SimpleQueue()
+            return q
 
-        topic = self.resolve_topic(topic)
-        metadata = rpc_call(f"{topic}/sr_metadata", self)
-        schema = rpc_call(f"{topic}/sr_object_schema", self)
-        tags = metadata.get("classes") or [f"!{topic.rsplit('/', 1)[-1]}"]
-        field_names = list(schema.get("properties", {}).keys())
-
-        cache_key = tuple(tags)
-        cls = self._generic_classes.get(cache_key)
-        if cls is None:
-            class_name = tags[0].lstrip("!") or "UntypedObject"
-            cls = make_generic_syncable_class(class_name, field_names)
-            cls.yaml_tag = tags[0]
-            self.register_type_recursive(cls)
-            for tag in tags[1:]:
-                if tag not in self.type_registry.constructor.yaml_constructors:
-                    self.type_registry.constructor.add_constructor(
-                        tag,
-                        lambda loader, node, _cls=cls: loader.construct_yaml_object(node, _cls),
-                    )
-            self._generic_classes[cache_key] = cls
-
-        return self.from_topic(topic)
-
-    def list_topics(self, type_filter: str = "", prefix: str = ""):
-        """Yield metadata dicts for all objects currently discoverable on the network.
-
-        Queries ``**/sr_metadata/<type_filter>`` and yields one dict per reply.
-        Each dict contains at minimum ``topic``, ``classes``, and ``authoritive_node``.
-
-        Args:
-            type_filter: If given, only topics whose class list includes this type
-                name (without the ``!`` YAML tag prefix) are returned.
-            prefix: Restrict the search to topics under this key prefix. May be
-                relative (``.`` for this session's own objects).
-
-        Example::
-
-            for meta in session.list_topics(type_filter="Counter"):
-                print(meta["topic"])
-
-        Works identically to ``synq topic list`` on the CLI.
-        """
-        if prefix:
-            prefix = self.resolve_topic(prefix)
-        query_topic = (
-            f"{prefix}/**/sr_metadata/{type_filter}"
-            if prefix
-            else f"**/sr_metadata/{type_filter}"
-        )
-        query_topic = query_topic.strip("/").removesuffix("/")
-
-        replies = self.zenoh_session.get(
-            query_topic, consolidation=zenoh.ConsolidationMode.NONE
-        )
-        for reply in replies:
-            if reply.ok:
-                raw = reply.ok.payload.to_bytes().decode("utf-8")
-                # parse YAML into dict
-                metadata = self.type_registry.load(raw)
-                logger.debug(f"Found topic: {metadata}")
-                yield metadata
-            else:
-                assert reply.err, "Reply not OK and no reply err. Weird." #Begone type checker
-                logger.warning(
-                    f"Error reply in list_topics: {reply.err.payload.to_string()}"
-                )
-
-    def register_type_recursive(self, cls: type) -> None:
-        """Register *cls* and every type reachable from its field annotations.
-
-        Walks all type hints transitively. For each type:
-
-        - Already representable (via MRO against the YAML representer) → skip.
-        - Otherwise → assign a yaml_tag if missing, call register_class, then
-          verify it took. Raises TypeError if a type cannot be registered so
-          the problem surfaces at sync() time rather than at first serialisation.
-        """
-        visited: set[type] = set()
-
-        def _is_representable(t: type) -> bool:
-            rep = self.type_registry.representer
-            return t in rep.yaml_representers
-
-        def _register(t: type) -> None:
-            if not isinstance(t, type) or t in visited:
-                return
-            visited.add(t)
-
-            if not _is_representable(t):
-                # Its own tag, not one inherited from an already-registered base:
-                # that would serialize the subclass as its base.
-                if "yaml_tag" not in t.__dict__:
-                    t.yaml_tag = f"!{t.__name__}"
-                self.type_registry.register_class(t)
-                if not _is_representable(t):
-                    raise TypeError(
-                        f"{t.__qualname__!r} cannot be YAML-serialized. "
-                        f"Add to_yaml / from_yaml class methods or register a "
-                        f"custom representer/constructor before calling sync()."
-                    )
-
+    def _take(self, request, deadline: float | None):
+        q = self._request_queue(request)
+        while True:
+            wait = 0.1 if deadline is None else min(0.1, deadline - time.monotonic())
+            if wait <= 0:
+                with self._lock:
+                    self._requests.pop(request, None)
+                raise TimeoutError("no reply in time")
             try:
-                hints = get_type_hints(t)
-            except Exception:
-                hints = {}
+                return q.get(timeout=wait)
+            except queue.Empty:
+                if self._closed.is_set():
+                    raise RuntimeError("the session is closed") from None
 
-            skip: set[str] = set()
-            for c in getattr(t, "__mro__", [t]):
-                for attr in ("synq_skip_sync", "synq_skip_rehydrate"):
-                    if attr in c.__dict__:
-                        skip.update(c.__dict__[attr])
-
-            for field_name, hint in hints.items():
-                # Same rule as valid_sync_paths/to_yaml: '_' fields never go on the wire.
-                if field_name in skip or field_name.startswith("_"):
-                    continue
-                _register_annotation(hint)
-
-        def _register_annotation(annotation) -> None:
-            if annotation is object:
-                # Bare `object` (used by synthesized generic/untyped fields) is
-                # never representable on its own and can't take a yaml_tag --
-                # it just means "accept anything", so there's nothing to register.
+    def notices(self, request, timeout: float | None) -> Iterator:
+        """A request's notices, until it ends."""
+        deadline = None if timeout is None else time.monotonic() + timeout
+        while True:
+            notice = self._take(request, deadline)
+            if isinstance(notice, _core.RequestEnded):
+                with self._lock:
+                    self._requests.pop(request, None)
+                if notice.end == "cut_short":
+                    raise TimeoutError("the call was cut short: no answer in time")
                 return
-            origin = get_origin(annotation)
-            if origin is None:
-                if isinstance(annotation, type):
-                    _register(annotation)
-            else:
-                for arg in get_args(annotation):
-                    if isinstance(arg, type):
-                        _register(arg)
+            yield notice
 
-        _register(cls)
+    def replies(self, request, timeout: float | None) -> Iterator[tuple[Any, Any]]:
+        """A call's replies as `(value, error)`, until it ends. `TimeoutError` if it's cut
+        short."""
+        for notice in self.notices(request, timeout):
+            yield notice.value, notice.error
 
-    def register_codec(self, codec: "Codec") -> None:
-        """Register a custom :class:`Codec` on this session.
+    async def areplies(self, request, timeout: float | None) -> AsyncIterator[tuple[Any, Any]]:
+        """`replies`, for async code."""
+        replies = self.replies(request, timeout)
+        done = object()
+        while (item := await asyncio.to_thread(next, replies, done)) is not done:
+            yield item
 
-        The encoder is selected by matching ``codec.python_type`` against the
-        Python type of the value being published (MRO walk, most-specific first).
-        The decoder is selected by matching ``codec.zenoh_schema`` against the
-        encoding reported by an incoming zenoh sample.
+    # --- discovery ------------------------------------------------------------------------
 
-        Example::
+    def list_topics(
+        self, type_filter: str | type = "", prefix: str = "", timeout: float = 2.0
+    ) -> Iterator[dict]:
+        """The objects on the network, as metadata dicts: `topic`, `owner` (its session id),
+        `type` (its `$id`), `bases`, and `classes` (the type and its bases).
 
-            import numpy as np
-            import zenoh
-            from SpiriSynq.session import Codec, current_session
-
-            session = current_session.get()
-            session.register_codec(Codec(
-                python_type=np.ndarray,
-                zenoh_schema=zenoh.Encoding("image/jpeg"),
-                encoder=lambda arr: (encode_jpeg(arr), zenoh.Encoding("image/jpeg")),
-                decoder=lambda sample: decode_jpeg(sample.payload.to_bytes()),
-            ))
+        `type_filter` is a syncable class, a type `$id`, or a class name. `prefix` limits the
+        search to topics under it, and may be relative (`./`).
         """
-        self._codecs.append(codec)
+        from SpiriSynq.schema import type_id
 
-    def _encoder_for(self, value) -> "Codec | None":
-        """Return the first registered codec whose python_type matches type(value) via MRO."""
-        for mro_type in type(value).__mro__:
-            for codec in self._codecs:
-                if codec.python_type is mro_type:
-                    return codec
-        return None
+        type_arg = None
+        name = ""
+        if isinstance(type_filter, type):
+            type_arg = type_id(type_filter)
+        elif ":" in type_filter:
+            type_arg = type_filter
+        else:
+            name = type_filter.lstrip("!")
+        request = self.node.discover(self.resolve_topic(prefix) if prefix else None, type_arg)
+        with contextlib.suppress(TimeoutError):
+            for found in self.notices(request, timeout):
+                classes = [found.type_id, *found.bases]
+                if name and not any(_names(c, name) for c in classes):
+                    continue
+                yield {
+                    "topic": found.topic,
+                    "owner": found.owner,
+                    "type": found.type_id,
+                    "bases": list(found.bases),
+                    "classes": classes,
+                }
 
-    def _decoder_for(self, encoding) -> "Codec | None":
-        """Return the first registered codec whose zenoh_schema matches *encoding*."""
-        for codec in self._codecs:
-            if codec.zenoh_schema == encoding:
-                return codec
-        return None
+    def fetch_schema(self, topic: str, timeout: float | None = None) -> dict:
+        """The schema the object on `topic` serves. `LookupError` if nobody answers within
+        `timeout` seconds (the call timeout by default).
 
-    def source_info(self, source_id=None):
-        """Build a ``zenoh.SourceInfo`` for the next sample from *source_id*.
+        Asks again until then: an owner that just appeared may not be reachable yet."""
+        key = self.resolve_topic(topic)
+        deadline = time.monotonic() + (timeout or self.call_timeout)
+        while (left := deadline - time.monotonic()) > 0:
+            request = self.node.fetch_schema(key)
+            with contextlib.suppress(TimeoutError):
+                for notice in self.notices(request, left):
+                    if notice.error is not None:
+                        raise LookupError(f"{topic}: {notice.error[0]}: {notice.error[1]}")
+                    return notice.value
+            time.sleep(min(0.1, max(0.0, deadline - time.monotonic())))
+        raise LookupError(f"nothing serves {topic}")
 
-        As with zenoh's own ``source_sn``, the sequence number is monotonic per
-        source entity (zid + eid), not per key, so a subscriber that sees all of
-        a publisher's samples can detect gaps and reordering. Each
-        ``SyncableObject`` publishes under its own publisher's id, so objects
-        on the same session don't share a counter."""
-        if source_id is None:
-            source_id = self.zenoh_session.id
-        key = (str(getattr(source_id, "zid", source_id)), getattr(source_id, "eid", None))
-        source_info = zenoh.SourceInfo(
-            source_id=source_id,
-            source_sn=self._sequence_number_for_source[key],
-        )
-        self._sequence_number_for_source[key] += 1
-        return source_info
+    def from_topic_untyped(self, topic: str, **options) -> SyncableObject:
+        """Mirror the object on `topic` without its class: one made from the schema it serves,
+        with every field typed `Any`."""
+        from SpiriSynq.syncable_objects import untyped_class
 
-    def close(self):
+        schema = self.fetch_schema(topic)
+        return untyped_class(schema).from_topic(topic, session=self, **options)
+
+    # --- the threads ----------------------------------------------------------------------
+
+    def _run_pump(self) -> None:
+        node = self.node
+        while not self._closed.is_set():
+            notice = node.next_notice(0.2)  # None once the node is closed
+            # Then whatever else is ready, so each strand is scheduled once for the lot.
+            changes = []
+            while notice is not None:
+                if isinstance(notice, _REQUEST_NOTICES):
+                    self._request_queue(notice.request).put(notice)
+                else:
+                    changes.append(notice)
+                notice = node.next_notice(0) if len(changes) < _BATCH else None
+            if changes:
+                self._deliver(changes)
+        with self._delivered:
+            self._delivered.notify_all()
+
+    def _schedule(self, func, *args) -> None:
+        """Run `func(*args)` where this session delivers changes."""
         try:
-            self.zenoh_session.close()
+            if self.loop is not None:
+                self.loop.call_soon_threadsafe(func, *args)
+            else:
+                self.executor.submit(func, *args)
+        except RuntimeError:  # the loop or the executor is closed
+            logger.debug(f"dropped {getattr(func, '__name__', func)}: nowhere to run it")
+
+    def _deliver(self, notices: list) -> None:
+        """Queue notices on their objects' strands, and make sure those strands run."""
+        start = []
+        with self._delivered:
+            for notice in notices:
+                if notice.object not in self._objects:
+                    continue
+                strand = self._strands.get(notice.object)
+                if strand is None:
+                    strand = self._strands[notice.object] = _Strand()
+                strand.push(notice)
+                if strand.owner is None and not strand.scheduled:
+                    strand.scheduled = True
+                    start.append((notice.object, strand))
+            if self._waiting:
+                self._delivered.notify_all()
+        for object_id, strand in start:
+            self._schedule(self._run_strand, object_id, strand)
+
+    def _run_strand(self, object_id: _core.ObjectId, strand: _Strand) -> None:
+        """Handle a strand's notices: on a loop, one per callback; on an executor, all of them."""
+        me = threading.current_thread()
+        with self._lock:
+            strand.scheduled = False
+            if strand.owner is not None:
+                return  # a `wait` is handling them, and reschedules when it's done
+            strand.owner = me
+        try:
+            while (notice := self._next(strand)) is not None:
+                self._dispatch(notice)
+                if self.loop is not None:
+                    break
+        finally:
+            self._release(object_id, strand)
+
+    def _next(self, strand: _Strand):
+        with self._lock:
+            return strand.pop()
+
+    def _release(self, object_id: _core.ObjectId, strand: _Strand) -> None:
+        with self._lock:
+            strand.owner = None
+            if not strand or strand.scheduled or self._strands.get(object_id) is not strand:
+                return
+            strand.scheduled = True
+        self._schedule(self._run_strand, object_id, strand)
+
+    def wait(self, obj: SyncableObject, done: threading.Event, timeout: float | None) -> bool:
+        """Wait for `done`, set by one of `obj`'s notices.
+
+        Handles `obj`'s notices meanwhile if nothing else is, or if this thread is: called from a
+        callback, or on the loop changes are delivered on, waiting can't leave it to the strand.
+        """
+        me = threading.current_thread()
+        with self._lock:
+            strand = self._strands.get(obj._synq_id)
+            if strand is None:
+                strand = self._strands[obj._synq_id] = _Strand()
+            nested = strand.owner is me
+            # On a loop, only the loop's own thread may handle notices.
+            elsewhere = self.loop is not None and _running_loop() is not self.loop
+            if not nested and (strand.owner is not None or elsewhere):
+                strand = None
+            elif not nested:
+                strand.owner = me
+        if strand is None:
+            return done.wait(timeout)
+        deadline = None if timeout is None else time.monotonic() + timeout
+        try:
+            while not done.is_set():
+                with self._delivered:
+                    while not strand:
+                        left = None if deadline is None else deadline - time.monotonic()
+                        if (left is not None and left <= 0) or self._closed.is_set():
+                            return done.is_set()
+                        self._waiting += 1
+                        try:
+                            self._delivered.wait(min(0.1, left) if left is not None else 0.1)
+                        finally:
+                            self._waiting -= 1
+                    notice = strand.pop()
+                self._dispatch(notice)
+            return True
+        finally:
+            if not nested:
+                self._release(obj._synq_id, strand)
+
+    def check_on_loop(self, what: str) -> None:
+        """Warn, once, when a field of a session with a loop is set off that loop: it changes
+        between the loop's steps, not at an `await`."""
+        if self.loop is None or self._warned_off_loop or _running_loop() is self.loop:
+            return
+        self._warned_off_loop = True
+        logger.warning(
+            f"{what} was set off the session's event loop: set fields from the loop, and make "
+            f"remote methods that set them `async def` (warned once per session)"
+        )
+
+    def _dispatch(self, notice) -> None:
+        obj = self._object(notice.object)
+        if obj is None:
+            return
+        if isinstance(notice, _core.Call):
+            # Started in its turn, after the changes that came before it, but run beside them.
+            self._serve(obj, notice)
+            return
+        try:
+            obj._synq_notice(notice)
         except Exception:
-            pass
+            logger.exception(f"{obj.synq_absolute_path}: error handling {type(notice).__name__}")
+
+    def _serve(self, obj: SyncableObject, call: _core.Call) -> None:
+        """Start a remote method: `async def` ones on the loop, if there is one."""
+        if self.loop is not None and obj._synq_is_async(call):
+            coroutine = obj._synq_aserve(call)
+            try:
+                asyncio.run_coroutine_threadsafe(coroutine, self.loop)
+            except RuntimeError:  # the loop is closed
+                coroutine.close()
+                logger.debug(f"{obj.synq_absolute_path}: dropped a call: the loop is closed")
+            return
+        self._schedule_call(obj, call)
+
+    def _schedule_call(self, obj: SyncableObject, call: _core.Call) -> None:
+        try:
+            self.executor.submit(obj._synq_serve, call)
+        except RuntimeError:  # the executor is shut down
+            logger.debug(f"{obj.synq_absolute_path}: dropped a call: the executor is shut down")
+
+    def close(self) -> None:
+        """Close every object and the zenoh session."""
+        if self._closed.is_set():
+            return
+        self._closed.set()
+        self.node.close()
+        if self._own_executor:
+            self.executor.shutdown(wait=False, cancel_futures=True)
+        _live.discard(self)
 
     def __del__(self):
-        self.close()
-
-    def __post_init__(self):
-        self._codecs.extend(BUILTIN_CODECS)
-        self.type_registry.representer.add_representer(EventedList, _represent_evented_list)
-        self.type_registry.representer.add_representer(EventedDict, _represent_evented_dict)
-        self.type_registry.representer.add_representer(EventedSet, _represent_evented_set)
-        self.type_registry.constructor.add_constructor("!EventedList", _construct_evented_list)
-        self.type_registry.constructor.add_constructor("!EventedDict", _construct_evented_dict)
-        self.type_registry.constructor.add_constructor("!EventedSet", _construct_evented_set)
-        self.type_registry.register_class(Link)
-        self.zenoh_session = zenoh.open(self.config)
-        logger.info(f"Started zenoh session {self.zenoh_session.zid()}")
-
-        # Register for deterministic shutdown. This does NOT keep the session
-        # alive (the registry is weak); it only lets the shutdown hook find and
-        # close it before the interpreter joins zenoh's non-daemon threads. See
-        # SpiriSynq/shutdown.py for why this, and not __del__ / atexit / context
-        # managers, is what works.
-        register_session(self)
+        with contextlib.suppress(Exception):
+            self.close()
 
 
-current_session: ContextVar[Session] = ContextVar("current_session", default=Session())
+def _names(type_id: str, name: str) -> bool:
+    """Whether a type `$id` is of a class called `name`."""
+    path = type_id.split(":")[-2] if type_id.startswith("urn:uuid:") else type_id.split(":")[-1]
+    return path == name or path.endswith(f".{name}")
+
+
+def _running_loop() -> asyncio.AbstractEventLoop | None:
+    try:
+        return asyncio.get_running_loop()
+    except RuntimeError:
+        return None
+
+
+_live: weakref.WeakSet[Session] = weakref.WeakSet()
+
+
+@atexit.register
+def _close_all() -> None:
+    for session in list(_live):
+        with contextlib.suppress(Exception):
+            session.close()
+
+
+class _CurrentSession:
+    """The session objects use when they aren't given one: like a `ContextVar`, but the
+    default session opens on first use, not on import."""
+
+    def __init__(self):
+        import contextvars
+
+        self._var: contextvars.ContextVar[Session | None] = contextvars.ContextVar(
+            "current_session", default=None
+        )
+        self._default: Session | None = None
+        self._lock = threading.Lock()
+
+    def get(self) -> Session:
+        session = self._var.get()
+        if session is not None:
+            return session
+        with self._lock:
+            if self._default is None or self._default._closed.is_set():
+                self._default = Session()
+            return self._default
+
+    def set(self, session: Session):
+        return self._var.set(session)
+
+    def reset(self, token) -> None:
+        self._var.reset(token)
+
+
+current_session = _CurrentSession()

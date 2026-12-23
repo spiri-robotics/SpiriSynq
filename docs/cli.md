@@ -1,183 +1,181 @@
-# CLI Reference
+# The `synq` command line
 
-SpiriSynq ships a command-line tool for inspecting and interacting with objects on the network without writing any Python.
+The Python package installs `synq` (also `spirisynq`), a tool for looking at a SpiriSynq network
+and poking at it without writing code. It joins the network as any session does: zenoh's
+defaults, finding peers by multicast.
 
-```bash
-python -m SpiriSynq.cli [OPTIONS] COMMAND [ARGS]...
-```
+Data goes to stdout as YAML, one document per record (`---` between them), so it can be piped;
+progress and errors go to stderr. A command that finds nothing still exits 0, and says so on
+stderr. Long lines are truncated on a terminal and left whole when piped; `--truncate` /
+`--no-truncate` overrides that.
 
-`--truncate / --no-truncate` — long lines are truncated by default on a TTY and left unwrapped when piped. Override with `--no-truncate`.
-
-Every topic argument and `--prefix` accepts a relative topic: `./camera` means `<base_topic>/camera` for this machine (the hostname, or `SPIRI_SYNQ_BASE_TOPIC`), and `.` alone means this machine's whole tree. No shell quoting is needed.
-
-```bash
-python -m SpiriSynq.cli topic watch './camera/**'
-python -m SpiriSynq.cli topic list --prefix .
-```
-
----
-
-## topic
-
-### `topic list`
-
-Discover all objects currently on the network.
+A topic argument may be relative: `./camera` is `<base topic>/camera`, and `.` is the base
+topic itself. The base topic is `SPIRI_SYNQ_BASE_TOPIC`, else the machine's host name, as for
+objects.
 
 ```bash
-python -m SpiriSynq.cli topic list
-python -m SpiriSynq.cli topic list --type Counter
-python -m SpiriSynq.cli topic list --prefix myhost
+synq topic list --prefix .
+synq topic watch './camera/**'
 ```
 
-Options:
-- `-t / --type` — filter by type name (matches the YAML tag without `!`)
-- `-p / --prefix` — restrict the search to a key prefix
+## Objects
 
-### `topic watch`
-
-Subscribe to a topic and stream updates to stdout as YAML (default) or NDJSON. Wildcards are supported.
+`synq topic list` lists the objects on the network: each one's topic, owner (its session's
+zenoh id), type `$id` and base types.
 
 ```bash
-python -m SpiriSynq.cli topic watch myhost/drone/telemetry
-python -m SpiriSynq.cli topic watch 'myhost/**'
-python -m SpiriSynq.cli topic watch myhost/drone/telemetry --json
+synq topic list
+synq topic list --type Battery          # a class name, or a whole type $id
+synq topic list --prefix ./drone --timeout 5
 ```
 
-Options:
-- `--show-paths / --no-show-paths` — include the key path in each record (default: on when wildcards are used)
-- `--json / -j` — emit NDJSON instead of YAML
-- `--timestamp / -t` — include the Zenoh message timestamp
-- `--received-timestamp / -rt` — include the local receive time (default: on)
-- `--count / -n` — exit after receiving N messages (default: 0 = unlimited); useful for scripting or waiting for a topic to appear
+`--type` matches an object whose type, or one of whose base types, is the class named, as
+`Session.list_topics` does.
 
-Records are separated by `---` when metadata fields are present, making the output valid multi-document YAML and compatible with `topic put`.
+`synq topic schema TOPIC` prints the schema an object serves. `synq meta type_schema [TYPE]`
+prints the schema of every object of a type, as `{topic, schema}` documents; with no TYPE,
+every object's.
 
-Binary payloads are base64-encoded and emitted as a YAML `!!binary` scalar.
+`synq topic rehydrate TOPIC` prints an object's state, each field by its path, as its owner
+holds it: what a new mirror fetches. Streams (`@` fields) and fields that skip the state fetch
+aren't in it.
 
-### `topic put`
+## Watching and putting
 
-Publish a value to a topic. Accepts a direct argument or a piped stream from `topic watch`.
+`synq topic watch KEY` prints what's put on a key, which may have wildcards. On-demand fields
+are on `@` keys, which wildcards never match: watch one by its own key.
 
 ```bash
-# Direct publish
-python -m SpiriSynq.cli topic put myhost/drone/telemetry/altitude 42.5
-
-# Replay a captured stream
-python -m SpiriSynq.cli topic watch myhost/drone/telemetry | \
-    python -m SpiriSynq.cli topic put
+synq topic watch ./drone/battery/voltage
+synq topic watch './drone/**' --count 10
+synq topic watch './drone/**' --json
 ```
 
-Options:
-- `--input-type auto|yaml|raw` — how to interpret stdin. `auto` tries YAML first and falls back to raw string. `raw` publishes the entire stdin as a single opaque value.
+| Option | |
+| --- | --- |
+| `-p`, `--show-paths` | Include each sample's key. On by default when the key has a wildcard. |
+| `-j`, `--json` | JSON lines, with each value as its text. |
+| `-t`, `--timestamp` | Include when it was sent, if the sample carries a timestamp. |
+| `-RT`, `--no-received-timestamp` | Leave out when it arrived (included by default). |
+| `-n`, `--count` | Stop after this many samples. |
 
-When the piped stream contains `path:` fields (from `topic watch --show-paths`), each record is published to its original path. If a topic prefix is also given, stream paths must be subpaths of it — this prevents accidentally replaying a stream to the wrong part of the tree.
+A payload that isn't YAML or UTF-8 text prints as `!!binary` and base64. With any of the
+metadata options, each sample is a `path: … value: …` document.
 
-### `topic schema`
-
-Fetch and display the field schema for a topic.
+`synq topic put KEY VALUE` writes a value to a field, as a mirror would: the owner takes it, and
+publishes it if it accepts it. VALUE is read as YAML, or taken as text if it isn't YAML
+(`--input-type yaml` refuses it instead, and `--input-type raw` always takes text). Without
+VALUE, `put` reads stdin: YAML documents such as `topic watch --show-paths` writes, each put
+on its `path:`. Given KEY too, every path must be under it, so a recording can't be replayed
+onto the wrong tree.
 
 ```bash
-python -m SpiriSynq.cli topic schema myhost/drone/telemetry
+synq topic put ./drone/battery/limit 80
+synq topic watch './drone/**' -p > flight.yaml
+synq topic put ./drone < flight.yaml
 ```
 
-### `topic rehydrate`
+`synq topic bandwidth KEY` measures what's put on a key, in bytes and samples a second, every
+`--interval` seconds. `--bytes` prints each interval's byte count to stdout instead.
 
-Fetch the full current state of an object. Useful when you suspect local state is stale, or when connecting to a network without a caching router.
+## Remote methods
+
+`synq topic rpc [TOPIC]` lists an object's remote methods, from its schema: or every object's,
+under `--prefix` if given.
+
+`synq topic call KEY [NAME=VALUE ...]` calls a method. KEY is the method's key: the object's
+topic, then `@` and the method's name, or `@` and its key template filled in. KEY may have
+wildcards in the topic part (`'**/@set_limit'` calls every `set_limit`), but no wildcard stands for
+the `@` chunk. Each value is read as YAML, or
+taken as text if it isn't YAML. A generator's values print one document each.
 
 ```bash
-python -m SpiriSynq.cli topic rehydrate myhost/drone/telemetry
+synq topic call ./drone/battery/@set_limit percent=80
+synq topic call ./drone/camera/@read/config/exposure
+synq topic call ./drone/log/@tail lines=20 --timeout 30
 ```
 
----
+A method that raises exits with 1, printing the error's type and message. Exit status 2 means
+nothing answered in time (`--timeout`, by default 10 seconds), or the answer was cut short.
 
-## zenoh
+## The zenoh network
 
-Low-level Zenoh diagnostics.
+`synq zenoh info` prints this session's zenoh id, where it listens, and the routers and peers it
+is connected to.
 
-### `zenoh info`
+`synq zenoh scout` looks for zenoh nodes by multicast scouting, for `--timeout` seconds:
+routers and peers by default (`--routers/--no-routers`, `--peers/--no-peers`,
+`--clients/--no-clients`). `--config` takes zenoh's configuration for scouting, as JSON5, to
+choose the multicast address or interface.
 
-Show the local session's ZID and any connected routers and peers.
+`synq zenoh serve` runs a zenoh peer, until you stop it, for browsers to connect to: a browser
+can't find peers or listen for connections itself (see
+[Getting started](guide/getting_started.md)). The peer finds the rest of the network as any
+SpiriSynq process does, and routes for the browsers connected to it. It prints its zenoh id and
+where it listens, as one YAML document.
 
 ```bash
-python -m SpiriSynq.cli zenoh info
+synq zenoh serve                                  # ws/0.0.0.0:10000
+synq zenoh serve --listen ws/0.0.0.0:8080 --listen tcp/0.0.0.0:7447
 ```
 
-### `zenoh scout`
+`--listen` takes a zenoh endpoint, and can be given more than once; without it, the peer listens
+for WebSockets on port 10000. `--config` takes zenoh's configuration, as JSON5, whose own
+`listen` the endpoints replace.
 
-Discover Zenoh routers and peers on the network.
+:::{admonition} Not in 1.0.0rc1
+:class: warning
+
+`synq zenoh serve` isn't in 1.0.0rc1. Until then, any process can listen for browsers with
+zenoh's configuration: `Session({"listen": {"endpoints": ["ws/0.0.0.0:10000"]}})`.
+:::
+
+## Schemas and code generation
+
+Both commands work on code and files, at build time: neither needs the network or a running
+owner. See [Sharing types between projects](guide/sharing_types.md).
+
+`synq schema export MODULE... --out DIR` imports the Python modules or packages given, and
+writes the schema of every syncable type declared in them, one `<Type>.schema.json` file each,
+with all its WASM code. It imports from the current directory as `python -m` does, and prints a
+`{type, file}` document for each file it writes; a file that's already current is left alone.
+Types the modules only import, and classes built from schemas, are left out. JSON has no bytes,
+so a compiled module's code is written as base64 text.
+
+With `--check`, it writes nothing, and exits with 1 if any file differs from the code, printing a
+`{type, file, state}` document for each, `state` being `differs` or `missing`.
 
 ```bash
-python -m SpiriSynq.cli zenoh scout
-python -m SpiriSynq.cli zenoh scout --timeout 3.0 --no-peers
+synq schema export battery_firmware --out schemas/
+synq schema export battery_firmware --out schemas/ --check    # in CI
 ```
 
-Options:
-- `--timeout / -t` — scouting duration in seconds (default: 1.0)
-- `--routers / --no-routers` — include routers (default: on)
-- `--peers / --no-peers` — include peers (default: on)
-- `--clients / --no-clients` — include clients (default: off)
+`synq schema generate --lang python|ts SCHEMA... --out DIR` writes a module per schema in that
+language, which holds the schema and builds the type from it, with a `.pyi` stub beside each
+Python module for type checkers. Links to types with no schema among those given hold objects
+whose fields it doesn't know, and it warns about each. It prints a document per file written, as
+`schema export` does, and takes `--check` likewise. The generator is the Rust core's, so
+`npx spirisynq schema generate`, in the TypeScript package, writes the same modules.
 
----
+:::{admonition} Not in 1.0.0rc1
+:class: warning
 
-## meta
-
-### `meta type_schema`
-
-Retrieve the schema for a registered type by name. Without a type argument, returns all registered types on the network.
-
-```bash
-python -m SpiriSynq.cli meta type_schema
-python -m SpiriSynq.cli meta type_schema Counter
-python -m SpiriSynq.cli meta type_schema Counter --prefix myhost
-```
-
-Options:
-- `-p / --prefix` — restrict the search to a key prefix (default: `**`)
-
----
+`synq schema export` and `synq schema generate` aren't in 1.0.0rc1.
+:::
 
 ## Tab completion
 
-`synq completion SHELL` prints a completion script for `bash`, `zsh` or `fish`. The bash and zsh scripts cover both `synq` and `spirisynq`.
+`synq completion bash|zsh|fish` prints a completion script. It completes topics, one `/` chunk
+at a time, types, methods, and a method's arguments with the values their types allow.
 
 ```bash
-# zsh: ~/.zfunc must be in $fpath before compinit
+# zsh, with ~/.zfunc in $fpath before compinit:
 synq completion zsh > ~/.zfunc/_synq
-# bash
+# bash:
 synq completion bash > ~/.local/share/bash-completion/completions/synq
 ```
 
-Regenerate the script after upgrading. It completes:
-
-- topics, one `/` chunk at a time, for every topic argument and `--prefix`. `./` stands for this machine's base topic.
-- type tags, for `--type` and `meta type_schema`.
-- the method in `topic call` below an object's topic, with its docstring's first line. Names starting with `sr_` only show up once you've typed `sr_`.
-- `topic call`'s `key=value` arguments. Keys come from the method's parameters with their types, required ones first, and keys you've already given are left out. Values come from the parameter's type hint: the members of an `Enum` or `Literal`, `true`/`false` for a `bool`, `null` for an optional, and the default.
-
-The first Tab starts a background server, `synq _complete-server`. It keeps a zenoh session open, re-scans `**/sr_metadata/*` every 5 seconds and fetches an object's schema when a Tab needs it. The shell talks to it directly (zsh over a Unix socket, bash over TCP on 127.0.0.1 with a token), so a Tab doesn't wait for Python to start. The server exits after 10 minutes without a Tab. Until it's running, Tabs complete topics and tags from the list it last saved to `~/.cache/spirisynq/topics`, without methods or arguments. Its socket is in `$XDG_RUNTIME_DIR/spirisynq`.
-
-The server only reads metadata and schemas, and never calls a method. It uses the base topic of the shell that asks: `SPIRI_SYNQ_BASE_TOPIC` if that's set, otherwise the hostname.
-
----
-
-## Recipes
-
-**Capture and replay a topic:**
-
-```bash
-python -m SpiriSynq.cli topic watch --no-received-timestamp myhost/drone/telemetry > capture.yaml
-cat capture.yaml | python -m SpiriSynq.cli topic put myhost/drone/telemetry
-```
-
-**Monitor all field changes across a host:**
-
-```bash
-python -m SpiriSynq.cli topic watch --json 'myhost/**'
-```
-
-**Check what's on the network:**
-
-```bash
-python -m SpiriSynq.cli topic list
-python -m SpiriSynq.cli zenoh scout
-```
+A Tab can't wait for Python to start, so the script asks a server: a `synq` process that stays
+open, keeps the list of objects current, and exits after ten minutes without a Tab. The first
+Tab starts it, and gets topics from the server's cache (no methods) until it's up. Regenerate the
+script after upgrading.

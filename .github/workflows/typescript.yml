@@ -1,0 +1,44 @@
+# The TypeScript package: the Rust core built for the browser (wasm32), and the package's own
+# tests, which drive Python peers through `synq zenoh serve` over a WebSocket link. Its own
+# workflow, so template updates to lint-test.yml don't touch it.
+name: TypeScript
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: "1.99.1"
+          targets: wasm32-unknown-unknown
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: wasm-bindgen-cli
+      # build-core.sh runs `wasm-opt -Oz` when it's installed, and skips it when not; the size
+      # step below is what notices a jump.
+      - name: Install binaryen
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends binaryen
+      - uses: astral-sh/setup-uv@v10.3.3
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "24"
+          cache: npm
+          cache-dependency-path: ts/package-lock.json
+      - name: Build the browser core
+        run: make ts-build
+      - name: Record the wasm size
+        run: |
+          # pkg is what a page downloads; pkg-gen, bigger, is what the command line runs.
+          ls -l ts/pkg/spirisynq_web_bg.wasm ts/pkg-gen/spirisynq_web_bg.wasm \
+            | awk '{print $9 ": " $5 " bytes" >> "$GITHUB_STEP_SUMMARY"}'
+      - name: Test the package against Python peers
+        run: make ts-test

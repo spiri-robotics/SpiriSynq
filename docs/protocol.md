@@ -1,356 +1,17 @@
-# Protocol Specification
-
-This page describes what a node must implement to interoperate with SpiriSynq without using this library. Everything here is plain Zenoh (1.x) — there is no SpiriSynq-specific transport, framing or handshake. Every example payload on this page was captured from the reference implementation.
-
-## Roles and what each must implement
-
-A node can take part at three levels. Each level includes the one before it.
-
-| Role | Must implement | Sections |
-|---|---|---|
-| **Observer** — watches an object | Subscribe to `<topic>/**`, decode [payloads](#payload-encoding), apply [field updates](#field-updates), handle [tombstones](#tombstones) | 1–4 |
-| **Mirror** — reads and writes an object it doesn't own | Observer, plus fetch initial state with [`sr_rehydrate`](#topic-sr-rehydrate), publish field puts with a [`SourceInfo`](#echo-suppression-and-sequence-numbers), discard its own echoes, call [RPCs](#rpc-methods) | 1–7 |
-| **Authoritative** — owns an object | Mirror, plus implement the three [built-in callables](#built-in-queryables), declare [RPC queryables](#rpc-methods), publish a tombstone on shutdown, describe itself with the [schema](#object-schema) | all |
-
-SpiriSynq doesn't decide who may write. Any node that can put to `<path>/<field>` changes the object for everyone, and receivers apply puts in arrival order (last writer wins). Being authoritative only means that the node answers the queryables and owns the object's lifetime.
-
-**Permissions are enforced by Zenoh, not by this protocol.** Use Zenoh's access control (the `access_control` section of the Zenoh config), configured on the routers, to say which nodes may `put` or `delete` under a key expression, send `query`s (RPC calls) to it, or `declare_queryable` on it. Every SpiriSynq operation is a plain Zenoh message on the object's keys, so those rules cover field writes, tombstones, RPCs and the built-in callables without any SpiriSynq support. Rules only apply to traffic that passes through a node enforcing them, so a deployment that relies on them should route all traffic through those routers rather than letting peers connect to each other directly.
-
-There must be only one authoritative node per topic. Two is undefined behaviour: it won't break immediately, because both nodes answer every query and clients get one of their replies, but the object's state is no longer well defined.
-
-## 1. Key space
-
-An object lives at an **absolute path**, a Zenoh key expression:
-
-```
-<base_topic>/<topic>          e.g.  myhost/probe
-```
-
-- `base_topic` defaults to the authoritative node's hostname (override with `SPIRI_SYNQ_BASE_TOPIC`). It's a naming convention only. On the wire there is just the absolute path.
-- The path must be a valid Zenoh key expression **without wildcards**: no empty chunks, no leading or trailing `/`, no `*`, `**` or `$`. The chunks `.` and `..` are also rejected. The Python API uses a leading `./` locally to mean "relative to my base topic", and it's always expanded before anything goes on the wire.
-- Under the absolute path, the following chunk names are reserved:
-
-| Key | Purpose |
-|---|---|
-| `<path>/<field>[/<subfield>…]` | Field values ([§3](#field-updates)) |
-| `<path>/sr_rehydrate` | Full state ([§6](#topic-sr-rehydrate)) |
-| `<path>/sr_metadata`, `<path>/sr_metadata/<Tag>` | Discovery metadata ([§6](#topic-sr-metadata)) |
-| `<path>/sr_object_schema`, `<path>/sr_type_schema/<Tag>` | Object schema ([§6](#topic-sr-object-schema), [§9](#object-schema)) |
-| `<path>/<method>` | RPC methods ([§7](#rpc-methods)) |
-
-Field names and method names share one namespace below the path, and names starting with `sr_` are reserved for the protocol.
-
-(payload-encoding)=
-## 2. Payload encoding
-
-### YAML
-
-Unless a field uses a [codec](#binary-and-codec-encoded-fields), every payload (field puts, RPC arguments, RPC replies and queryable replies) is a **UTF-8 YAML 1.1 document** sent with Zenoh encoding `application/yaml`. The reference implementation uses PyYAML.
-
-- The document end marker (`\n...`) is stripped, so a scalar is sent as just `3.0` rather than `3.0\n...`. Receivers must accept documents both with and without it.
-- **Local tags** name application types: `!ClassName` by default, or a class's custom `yaml_tag`. A tagged mapping is an object of that class:
-
-  ```yaml
-  !Gimbal
-  pitch: 1.0
-  yaw: 0.0
-  ```
-
-  A receiver that doesn't know a tag must not crash. It can load the node as an untagged mapping (the reference client does this for `sr_rehydrate`), or reject that one update.
-
-- **Standard YAML tags** you will see:
-
-| Python value | On the wire |
-|---|---|
-| `int`, `float`, `str`, `bool`, `None` | plain scalars (`42`, `3.0`, `hello`, `true`, `null`) |
-| `list`, `tuple` | plain sequence (tuples aren't tagged, so they arrive as sequences) |
-| `dict`, `TypedDict` | plain mapping |
-| `set` | `!!set {5: null}` |
-| `bytes` *(inside a larger document, e.g. rehydrate)* | `!!binary` with base64 text |
-| `EventedList` / `EventedDict` / `EventedSet` | `!EventedList [...]`, `!EventedDict {...}`, `!EventedSet [...]` |
-| `Link` (a reference to another object) | `!Link myhost/camera`, a scalar holding the target's absolute topic |
-
-(binary-and-codec-encoded-fields)=
-### Binary and codec-encoded fields
-
-When a field's value has a registered codec, the field put uses the codec's raw bytes and its Zenoh encoding instead of YAML. The receiver chooses a decoder by matching the **sample's encoding**, not the field type. The only built-in codec is:
-
-| Python type | Encoding | Payload |
-|---|---|---|
-| `bytes` | `zenoh/bytes` | raw bytes, unmodified |
-
-Applications can register more, such as `image/jpeg`. Codecs apply only to field puts. Inside `sr_rehydrate` and RPC payloads, `bytes` values are still `!!binary` YAML. If a receiver gets an encoding it has no decoder for, it should treat the sample as undecodable and drop it.
-
-(field-updates)=
-## 3. Field updates
-
-A change to one field is one Zenoh **put**:
-
-```
-key:          <path>/<field>              myhost/probe/speed
-encoding:     application/yaml            (or a codec's encoding)
-payload:      the field's new value       2.5
-source_info:  see §5
-```
-
-- **Nested dataclass fields:** setting a nested dataclass field (`obj.gimbal.pitch = 3.0`) publishes at `<path>/gimbal/pitch`. Replacing the whole sub-object publishes the tagged object at `<path>/gimbal`.
-- **Containers** (`EventedList`/`EventedDict`/`EventedSet`) are always sent whole, at the container's top-level field key, even after a single `append`. Mutating a plain `list`/`dict`/`set` in place publishes nothing, because only assignment does.
-- **Subscribing:** subscribe to `<path>/**`. Remove the `<path>/` prefix to get the relative field path. Ignore any path that isn't a field of the object, and any value whose type doesn't match the field.
-- **Missing parents:** an update to `gimbal/pitch` can arrive while `gimbal` is `null` locally. It can't be applied. The reference client drops it and calls `sr_rehydrate` (at most once every 5 s by default).
-- **QoS:** priority, congestion control and express are chosen by the publisher for each field. They aren't part of the payload, and receivers need do nothing about them.
-- **Custom framing:** an object can replace a field's encoding with its own framing (a publish hook), possibly as several puts per change. A receiver that doesn't understand that framing should treat those samples like any other undecodable update.
-
-(tombstones)=
-## 4. Tombstones
-
-When an authoritative object shuts down, it sends a Zenoh **delete** (`SampleKind.DELETE`) on the key expression `<path>/**` (literally, with the wildcard). The delete is sent `RELIABLE` from the object's own publisher, so it carries the same entity ID as the object's field puts and the next `source_sn` in their sequence. A receiver that tracks sequence numbers therefore knows whether it missed any updates before the tombstone. When a receiver sees a delete whose key is `<path>/**` or `<path>`, it should mark the object deleted. Other delete samples under the path should be ignored.
-
-(echo-suppression-and-sequence-numbers)=
-## 5. Echo suppression and sequence numbers
-
-Every field put and tombstone carries a Zenoh `SourceInfo`:
-
-- `source_id`: the **entity global ID of the publisher that sent it**. This is the Zenoh session ID (`zid`) plus the publisher's entity ID (`eid`). It isn't just the session.
-- `source_sn`: a counter that starts at 0 and goes up by 1 for each sample **from that publisher**. Each object has exactly one publisher and therefore one counter, which all of its field keys and its tombstone share. A subscriber on `<path>/**` can use it to detect dropped or reordered updates.
-
-Zenoh delivers a node's own puts back to its own matching subscribers, so a node must **discard samples whose `(source_id.zid, source_id.eid)` matches the publisher it declared for that object**. Don't compare `zid` alone. Many objects (or an authoritative object and a mirror of another one) can share a session, and comparing only `zid` would make them ignore each other's genuine updates.
-
-Applying a received update must not trigger a re-publish of that update.
-
-(built-in-queryables)=
-## 6. Built-in queryables
-
-Every authoritative object implements **three callables**. Like any other method (see [§7](#rpc-methods)), each one is a queryable under the object's path, and two of them are also mounted at extra keys:
-
-| Callable | Mounted at | Returns |
-|---|---|---|
-| `sr_rehydrate` | `<path>/sr_rehydrate` | the object's full state |
-| `sr_metadata` | `<path>/sr_metadata`, plus `<path>/sr_metadata/<Tag>` for each tag in the class's MRO | address, tags and owner |
-| `sr_object_schema` | `<path>/sr_object_schema`, plus `<path>/sr_type_schema/<Tag>` for each tag in the class's MRO | the object's [schema](#object-schema) |
-
-Every key that a callable is mounted at runs the same code and returns the same reply. `<Tag>` is a YAML tag without its `!`. For example, a `Probe(SyncableObject)` at `myhost/probe` answers on `…/sr_metadata/Probe`, `…/sr_metadata/SyncableObject`, `…/sr_type_schema/Probe` and `…/sr_type_schema/SyncableObject`. The per-tag keys let a client filter by type, including parent types, with a single Zenoh wildcard query (see [§8](#discovery)).
-
-All three reply with an `application/yaml` payload, using the queryable's own key as the reply key, so a wildcard query always shows which object answered. They take no parameters, and passing any is an error. They're listed in the object's own `x-rpc-endpoints` alongside its other methods (see [§9](#rpc-endpoints)), so a client can check what a node actually implements rather than relying on this page.
-
-(topic-sr-rehydrate)=
-### `sr_rehydrate`
-
-Returns the full current state of the object: a mapping of every synced field, tagged with the object's YAML tag. The mapping also carries `synq_topic` and `synq_base_topic`. These are the object's address, they aren't in the schema, and clients should ignore them along with any other keys they don't know.
-
-```yaml
-!Probe
-blob: !!binary |
-  AAE=
-gimbal: null
-lit: a
-maybe: null
-name: x
-pt: null
-res:
-- 1
-- 2
-speed: 0.0
-st: !!set {}
-synq_base_topic: myhost
-synq_topic: probe
-tags: []
-```
-
-A mirror calls this once when it attaches. It also calls it to recover from a [missing parent](#field-updates).
-
-(topic-sr-metadata)=
-### `sr_metadata`
-
-```yaml
-authoritive_node: abdc77db26c912dc6a6ada9fc4b056a3   # Zenoh session ZID (spelling is intentional)
-classes:
-- '!Probe'
-- '!SyncableObject'
-topic: myhost/probe
-```
-
-`classes` lists every YAML tag in the MRO, sorted.
-
-(topic-sr-object-schema)=
-(sr-type-schema)=
-### `sr_object_schema` and `sr_type_schema/<Tag>`
-
-Returns the object's schema, described in [§9](#object-schema). The `sr_type_schema/<Tag>` keys are the same callable, so `**/sr_type_schema/Gimbal` gets one reply from **each object** whose class is or inherits from `Gimbal`, keyed by that object's path. If two objects of the same type return different schemas (for example because they run different versions of the code), that's a real disagreement, and the client sees both.
-
-Types that only appear nested inside an object, such as a dataclass field's type, don't get keys of their own. Their definitions are in the `$defs` of every object schema that uses them.
-
-(rpc-methods)=
-## 7. RPC methods
-
-Each `@remote_method` is a queryable at `<path>/<method_name>`.
-
-### Request
-
-Arguments are passed **by name** as Zenoh selector parameters. Each value is a YAML document with the trailing `\n...` stripped:
-
-```
-myhost/probe/add?a=2;b=40
-```
-
-- **Parameters are separated by `;`, not `&`.** This is the Zenoh 1.x selector syntax. With `?a=2&b=40`, the server sees a single parameter `a` with the value `2&b=40`.
-- **Values are percent-encoded for `%` and `;`.** Zenoh has no escaping of its own, so a raw `;` inside a value would split it. Clients must write `%` as `%25` and `;` as `%3B` (other characters may be percent-encoded too), and servers percent-decode each value before parsing it as YAML. For example, the string `a;b` is sent as `?v=a%3Bb`.
-- `&`, `=`, `|` and `#` are all fine inside a value.
-- A request whose parameters fail to parse gets an error reply, not silence.
-- The reference client sends every parameter, defaults included. Omitted parameters take the method's default. Unknown parameters are an error.
-- The Zenoh-level `ConsolidationMode` must be `NONE` for [generator methods](#generator-methods). For other methods it doesn't matter.
-
-### Response
-
-The return value is a single reply, encoded as YAML with encoding `application/yaml`. A method that returns nothing replies `null`.
-
-### Errors
-
-An exception is sent as a Zenoh **error reply** (`reply_err`). Its payload is a UTF-8 string of the form `RPC error '<message>'`, sent with encoding `zenoh/bytes`. Clients should treat the payload as a human-readable string and not parse it.
-
-(generator-methods)=
-### Generator methods
-
-A generator method sends **several replies** to a single query:
-
-1. one `application/yaml` reply for each yielded value, in order;
-2. a final reply with encoding **`x-spirisynq/generator-done`**. Its YAML payload is the generator's return value (`null` for async generators, which can't return a value).
-
-```
-GET myhost/probe/count?n=3     (ConsolidationMode.NONE)
-  → application/yaml               0
-  → application/yaml               1
-  → application/yaml               2
-  → x-spirisynq/generator-done     done
-```
-
-If the generator raises an exception partway through, the stream ends with an error reply instead of the done reply. A client **must** request `ConsolidationMode.NONE`. Zenoh's default consolidation keeps only the last reply for each key, which would drop every yielded value. The schema marks generator methods with `x-generator: true` (see [§9](#rpc-endpoints)).
-
-(discovery)=
-## 8. Discovery
-
-| To find | Query (`ConsolidationMode.NONE`) | One reply per |
-|---|---|---|
-| every object | `**/sr_metadata` | object |
-| objects of a type (or subtype) | `**/sr_metadata/<Tag>`, e.g. `**/sr_metadata/Counter` | matching object |
-| schemas of every object of a type | `**/sr_type_schema/<Tag>` | matching object |
-| anything under a prefix | `<prefix>/**/…` in place of `**/…` | |
-
-Don't query `**/sr_metadata/` (with a trailing slash): it isn't a valid key expression. Don't use `**/sr_metadata/**` either, because it matches the bare key and every per-tag key, so you get each object once per tag. The same applies to `sr_type_schema`.
-
-(object-schema)=
-## 9. Object schema
-
-`sr_object_schema` returns a **standard JSON Schema (draft 2020-12)** document describing one object. Every schema the reference implementation produces passes the 2020-12 meta-schema, and the test suite validates real `sr_rehydrate` payloads against it. SpiriSynq-specific information is carried in `x-` keywords, which standard validators ignore. The document is sent as YAML, but it contains only JSON values, so a consumer can treat it as JSON.
-
-The schema does three jobs:
-- it describes the **field values** that can arrive at `<path>/<field>` and inside `sr_rehydrate`;
-- it says how each value is **encoded** on the wire (YAML tags and non-YAML encodings);
-- it lists **every callable** the object serves, including the three built-ins, with their parameters and results, in `x-rpc-endpoints`.
-
-Generic clients use it. `Session.from_topic_untyped` reads the `properties` names, the CLI's `synq topic rpc` reads `x-rpc-endpoints`, and `synq meta type_schema` prints `sr_type_schema` replies.
-
-### Document structure
-
-```yaml
-$schema: https://json-schema.org/draft/2020-12/schema
-x-spirisynq-schema: 2                  # format version, see below
-title: <class name>
-type: object
-x-yaml-tag: '!<Tag>'                   # the tag the object is sent with
-x-classes: ['!<Tag>', ...]             # every tag in the MRO, sorted (as in sr_metadata)
-description: <class docstring>         # omitted if the class has none
-properties:
-  <field>: <value schema>              # one per synced top-level field
-required: [<every field>]
-x-rpc-endpoints:
-  <callable>: <endpoint>               # see below
-$defs:                                 # omitted when nothing is referenced
-  <ClassName>: <object schema>
-```
-
-- **`properties`** lists every top-level field that can appear in field puts. It leaves out `_`-prefixed fields, `synq_*` settings and addressing (`synq_topic`, `synq_base_topic`), `ClassVar`s (so `<field>_qos` never appears) and anything in `synq_skip_sync`.
-- **`required`** lists every field, because `sr_rehydrate` always sends all of them. Whether a field can be `null` is part of its value schema, not of `required`.
-- There's no `additionalProperties: false`, because `sr_rehydrate` also carries the addressing fields (see [§6](#topic-sr-rehydrate)).
-- **`description`** comes from the class's own docstring, cleaned with `inspect.cleandoc`. The signature-style docstring that `@dataclass` generates for an undocumented class is left out, and so are inherited docstrings. A field's `description` comes from `field(metadata={"help": "..."})`. Comments next to a field aren't visible at runtime, so put units and similar information in `help`.
-- **`default`** on a property is the field's Python default, converted to JSON (see [Defaults](#defaults)).
-
-**`x-spirisynq-schema`** is `2` for the format described here. Version 1, sent by releases up to 0.2.0, had no version marker and used non-standard `type` names. A consumer that finds no `x-spirisynq-schema` should treat the document as version 1 and not validate with it.
-
-(type-mapping)=
-### Type mapping
-
-| Python annotation | Value schema |
-|---|---|
-| `int` / `float` / `str` / `bool` | `{type: integer}` / `number` / `string` / `boolean` |
-| `X \| None` | `X` with `null` added: `{type: [integer, 'null']}`, or `{anyOf: [<X>, {type: 'null'}]}` when `X` is a `$ref` or a union |
-| `X \| Y` | `{anyOf: [<X>, <Y>]}` |
-| `Literal["a", "b"]` | `{type: string, enum: [a, b]}`. Mixed value types give a list of types. `Literal[...] \| None` adds `null` to both `type` and `enum` |
-| `list[X]` | `{type: array, items: <X>}` |
-| `tuple[X, Y]` | `{type: array, prefixItems: [<X>, <Y>], items: false, minItems: 2}` |
-| `tuple[X, ...]` | `{type: array, items: <X>}` |
-| `set[X]`, `frozenset[X]` | `{type: array, uniqueItems: true, items: <X>, x-yaml-tag: '!!set'}` |
-| `dict[K, V]` | `{type: object, additionalProperties: <V>}` (keys aren't described) |
-| `bytes` | `{type: string, contentEncoding: base64, x-yaml-tag: '!!binary'}` |
-| `EventedList` / `EventedSet` / `EventedDict` | `array` / `array` with `uniqueItems` / `object`, with `x-yaml-tag: '!EventedList'` etc. |
-| `Link` | `{type: string, x-yaml-tag: '!Link'}` |
-| an `Enum` class | `{enum: [<member values>], x-python-type: <name>}` |
-| a `str`/`int`/`float` subclass with a `yaml_tag` (e.g. `RootFrame`) | the base type plus `x-yaml-tag` |
-| a dataclass (including `SubSyncableDataclass`) or `TypedDict` | `{$ref: '#/$defs/<ClassName>'}` |
-| `Any`, `object`, or an annotation that can't be resolved | `{}` (any value) |
-| any other class | `{x-python-type: <name>}`, plus `x-yaml-tag` if it has one: an opaque value that accepts anything |
-
-**`$defs`** has one entry per referenced dataclass or `TypedDict`, keyed by class name. A dataclass entry is an object schema with `title`, `x-yaml-tag`, `properties` and `required` (every field). A `TypedDict` entry has no `x-yaml-tag`, because it's sent as a plain mapping, and its `required` follows the TypedDict's own required keys. Recursive types terminate, because each type is defined once.
-
-### Wire annotations
-
-These keywords tell a receiver how a value looks on the wire. Standard validators ignore them.
-
-| Keyword | Meaning |
-|---|---|
-| `x-yaml-tag` | The YAML tag the value is sent with. On an object schema it's the object's own tag (`!Probe`). On a value schema it's the tag a nested value carries (`!Gimbal`, `!!set`, `!!binary`, `!EventedList`). |
-| `x-encoding` | Field puts for this property **aren't YAML**. They use a codec with this Zenoh encoding (for example `zenoh/bytes` for `bytes`, see [§2](#binary-and-codec-encoded-fields)). It reflects the codecs registered on the serving node. Inside `sr_rehydrate` and RPC payloads the value is still YAML. |
-| `x-python-type` | The Python class name of a value the schema can't describe structurally. Useful for display and code generation only. |
-| `x-classes` | Root only: the object's tags across its MRO, the same list `sr_metadata` returns. |
-
-(defaults)=
-### Defaults
-
-A `default` is included when the Python default can be expressed as JSON:
-- primitives, and `None` as `null`;
-- enum members, as their value;
-- `bytes`, as base64;
-- sets, as sorted arrays;
-- frozen dataclass instances, as objects.
-
-A `default_factory` is called only if it's a builtin container or scalar constructor (`list`, `dict`, `set`, `EventedList` and similar). Other factories are never run, and their fields simply have no `default`.
-
-(rpc-endpoints)=
-### `x-rpc-endpoints`
-
-There's one entry for each callable the object serves, keyed by the name it's served under (the last key chunk). This includes `sr_rehydrate`, `sr_metadata` and `sr_object_schema`, so an object fully describes itself. Extra mount points (`sr_metadata/<Tag>`, `sr_type_schema/<Tag>`) aren't listed separately.
-
-```yaml
-<callable>:
-  description: <docstring, cleaned>       # omitted if none
-  parameters:                             # always present: a JSON Schema for the selector parameters
-    type: object
-    properties:
-      <name>: <value schema>              # {} if unannotated; `default` if it has one
-    required: [<parameters without a default>]
-    additionalProperties: false           # unknown parameters are an error
-  returns: <value schema>                 # {type: 'null'} for -> None; {} if unannotated
-  x-generator: true                       # generator methods only (see §7)
-  yields: <value schema>                  # generator methods only: each streamed value
-```
-
-- To validate a call, validate the selector parameters, decoded from YAML into a mapping, against `parameters`.
-- For a generator, `returns` describes the payload of the final `x-spirisynq/generator-done` reply. It's taken from `Generator[Y, S, R]`. For `Iterator[Y]`, `AsyncGenerator[Y, S]` and other generators that can't return a value, it's `null`.
-- `returns: {$ref: '#'}` means "an object of this schema" (`sr_rehydrate`). `returns: {$ref: 'https://json-schema.org/draft/2020-12/schema'}` means "a JSON Schema document" (`sr_object_schema`).
-- `$ref`s in parameters and results point into the same top-level `$defs`.
-
-### Worked example
-
-This class:
+# Wire protocol
+
+This page describes what SpiriSynq sends over Zenoh: the keys, the payloads, and what each side
+does with them. It's for debugging, for watching traffic with plain Zenoh tools, and for anyone
+who needs to talk to SpiriSynq objects without the library.
+
+To use SpiriSynq from another language, prefer the Rust core over a new implementation of this
+page (see [Languages](languages.md)): the core is the reference, and every binding built on
+it behaves the same way. Where this page and the core disagree, the core is right; the protocol
+is defined in `rust/spirisynq-core/src/wire.rs`.
+
+Everything here is plain Zenoh 1.x: puts, queries, replies and liveliness tokens. There's no
+SpiriSynq framing or handshake. The examples were captured from 1.0.0rc1, with this type, owned
+at `myhost/probe`:
 
 ```python
 @dataclass
@@ -361,114 +22,389 @@ class Gimbal(SubSyncableDataclass):
 @dataclass
 class Probe(SyncableObject):
     """A probe."""
+    synq_type_id = "6f1c2a9e-4b7d-4e2a-9c1f-3d8b5e0a7c42:1"
     speed: float = field(default=0.0, metadata={"help": "metres per second"})
-    mode: Literal["idle", "run"] = "idle"
-    count: int | None = None
-    blob: bytes | None = None
-    gimbal: Gimbal | None = None
+    blob: bytes = b""
+    gimbal: Gimbal = field(default_factory=Gimbal)
 
     @remote_method()
-    def set_speed(self, value: float, ramp: bool = False) -> None:
-        """Set the speed."""
+    def add(self, a: int, b: int = 0) -> int:
+        """Add two numbers."""
+        return a + b
 
     @remote_method()
-    def countdown(self, n: int) -> Generator[int, None, str]:
-        """Count down from n."""
+    def fail(self) -> None:
+        raise ValueError("nope")
 ```
 
-serves this from `myhost/probe/sr_object_schema`, and from `myhost/probe/sr_type_schema/Probe` and `…/SyncableObject`. The reply is shown here sorted by key and lightly reflowed:
+## Keys
+
+An object lives at its **topic**, a Zenoh key with no wildcards, such as `myhost/probe`. A binding
+prepends the owner's base topic (its hostname, or `SPIRI_SYNQ_BASE_TOPIC`) to a relative topic;
+on the wire there's only the full topic.
+
+Under the topic:
+
+| Key | Declared by | What |
+| --- | --- | --- |
+| `<field>`, `<field>/<sub-field>`… | owner and mirrors | puts of field values |
+| `@<field>` | owner | puts of an on-demand field |
+| `@<method key>` | owner's queryable | remote calls |
+| `sr_rehydrate`, with `?type=<the $id>` | owner's queryable | the object's full state of one type |
+| `sr_metadata`, `sr_metadata/<type>` | owner's queryable | the object's address, owner and types |
+| `sr_object_schema`, `sr_type_schema/<type>` | owner's queryable | the type's schema |
+| `sr_code/<hex>` | owner's queryable, if the type has WASM code | code, by SHA-256 |
+| `sr_alive/<zid>` | owner's liveliness token | the owner is alive, in session `<zid>` |
+
+A key chunk beginning `sr_` is reserved. Fields and remote methods share the space under the
+topic, and no two members' keys may overlap; the core checks this when it loads a schema.
+
+### Type key chunks
+
+`sr_metadata/<type>` and `sr_type_schema/<type>` are mounted once for the object's type and once
+for each of its bases (`x-bases`). `<type>` is the type's `$id` without its version, as one
+chunk:
+
+| `$id` | Key chunk |
+| --- | --- |
+| `urn:pypi:<dist>:<version>:<path>` | `pypi:<dist>:<path>`, with the distribution name normalized as PEP 503 does |
+| `urn:uuid:<uuid>:<version>` | `uuid:<uuid>`, in lowercase |
+| any other URI | `uri:<URI>`, escaped as below |
+
+So `**/sr_metadata/uuid:6f1c2a9e-4b7d-4e2a-9c1f-3d8b5e0a7c42` finds every `Probe`, whatever its
+version.
+
+## Payloads
+
+Every payload SpiriSynq writes or reads itself is a YAML document with the encoding
+`application/yaml`. Other encodings pass through to the binding untouched: they belong to fields
+with [custom encoding](guide/objects.md#custom-encoding), and to raw remote methods.
+
+The YAML is a strict subset of YAML 1.2. A reader must reject anything outside it, and a writer
+must stay inside it:
+
+- Scalars follow YAML 1.2's JSON schema: `true`, `false`, `null`, JSON-style numbers, `.inf`,
+  `-.inf` and `.nan` are typed; every other plain scalar is a string (`on`, `yes`, `0755` and
+  `1_000` are strings). A string that would read as something else is quoted.
+- A plain scalar with no text (`key:`) is an error, not `null`.
+- Integers fit in 64 bits; a float too large to be finite (`1e999`) is an error.
+- No anchors or aliases, directives, multiple documents, non-scalar mapping keys, duplicate keys,
+  or text that isn't UTF-8. Nesting stops at 128 levels.
+- Local tags (`!Link`, `!Gimbal`) are allowed. The only `!!` tag is `!!binary`; verbatim tags
+  (`!<...>`) are errors.
+
+Values travel as their schema describes them:
+
+| Value | On the wire | Schema |
+| --- | --- | --- |
+| `int`, `float`, `str`, `bool`, `None` | plain scalars | `integer`, `number`, `string`, `boolean`, `null` |
+| list, tuple, set | a sequence | `array` (`uniqueItems` for a set; `prefixItems` for a fixed tuple) |
+| dict | a mapping | `object`, with `additionalProperties`; integer keys add `x-key-type: integer` |
+| `bytes` | `!!binary "AAE="` | `contentEncoding: base64`, `x-yaml-tag: "!!binary"` |
+| an enum | its value | `enum`, `x-python-type` |
+| a dataclass | a mapping tagged with its name: `!Gimbal {pitch: 3.0}` | `$ref` into `$defs`, whose entry has `x-yaml-tag` |
+| a syncable object or a `Link` | `!Link myhost/camera`, the target's topic | `type: string`, `x-yaml-tag: "!Link"`, and `x-link: <$id>` for a typed link |
+| a `str`, `int` or `float` subclass with a `yaml_tag` | the value, tagged | the base type, with `x-yaml-tag` |
+
+A local tag no type claims is bad data for the field it arrived on, not an error for the whole
+object.
+
+## Fields
+
+### Puts
+
+Setting a field is one put on its key, with the field's QoS:
+
+```
+key       myhost/probe/speed
+encoding  application/yaml
+payload   2.5
+```
+
+- A field whose type is a `SubSyncableDataclass` (`x-sync: fields` in its `$defs` entry) has a key
+  for each of its own fields, recursively: setting `probe.gimbal.pitch` puts `3.0` on
+  `myhost/probe/gimbal/pitch`. Assigning the whole dataclass puts the tagged mapping on
+  `myhost/probe/gimbal`.
+- Any other dataclass, and every container, is sent whole on its field's key.
+- A field with custom encoding sends whatever its hook sends: any payload, encoding and
+  attachment, possibly as several puts.
+
+Every put carries a Zenoh `SourceInfo`: the sending publisher's entity id (its session's `zid`
+plus the publisher's `eid`) and a sequence number. Zenoh doesn't add it; SpiriSynq does.
+
+### Who applies what
+
+- **Every process** following a field's key applies every put on it, in the order the puts
+  arrive, whoever sent them. The only puts dropped are the ones its own publishers sent, which
+  `SourceInfo` names. A put with no `SourceInfo` is such a put from someone else: it counts.
+- **The owner** runs its callbacks over what it applied, and publishes what they change as an
+  ordinary put. It does not put the write it was given out again: every process that could hear
+  it has it.
+- **A field that ignores incoming writes** (`<field>_ignore_incoming`) is the owner's alone: the
+  other processes take only puts whose `SourceInfo` names the owner's session, and drop the rest.
+  The owner is the session named by the newest `sr_alive` token, or, before a token is seen, the
+  session that answered the state fetch. A put with no `SourceInfo` is never the owner's.
+
+For example, a plain Zenoh client putting `9.0` on `myhost/probe/speed` produces one sample on that
+key. The owner applies it, and so does every process following the field.
+
+### QoS
+
+A field marked `<field>_reliability = qos.reliable` is sent reliably, with congestion control
+`Block`; other fields are best effort, with `Drop`. Priorities map one to one onto Zenoh's. A
+field's custom encoding hook may send one value with its own QoS; that put goes out on the same
+key with the publisher's `SourceInfo`, so every reader still takes it as the publisher's.
+
+### On-demand fields
+
+A field with `<field>_on_demand = True` is a stream, not state. Its key chunk is `@<field>`:
+Zenoh's wildcards never match a chunk that begins with `@`, so nobody receives it without asking
+for it by name. Mirrors subscribe to it only when asked, the state fetch leaves it out, and the
+owner publishes it only while someone listens. Its last value can be fetched on its own (see
+below).
+
+## Full state: `sr_rehydrate`
+
+A mirror subscribes to its field keys first, then queries `<topic>/sr_rehydrate`. The owner
+answers with one reply for each field, on that field's key and exactly as its put would be, then
+a done reply:
+
+```
+GET myhost/probe/sr_rehydrate
+  myhost/probe/speed         application/yaml    2.5
+  myhost/probe/blob          application/yaml    !!binary "AAE="
+  myhost/probe/gimbal        application/yaml    !Gimbal\npitch: 3.0
+  myhost/probe/sr_rehydrate  x-spirisynq/done    (empty)
+```
+
+- The query must accept replies on any key (`ReplyKeyExpr::Any`).
+- Fields never set, fields marked `x-skip-rehydrate`, and on-demand fields are left out.
+- A value that arrives as a live put while the fetch is under way wins over the fetched one for
+  that key.
+- With the selector parameter `field=<key>` (`sr_rehydrate?field=@frame`), the owner answers with
+  that one on-demand field's last value instead.
+- The request names the type it wants, as a selector parameter: `type=<the $id>`, version included.
+  An owner answers only when that id is its own `$id` or sits in its `x-bases`. Another type at the
+  same topic refuses the fetch and sends no field values, so a mirror never fills its fields from a
+  foreign object:
+
+```
+GET myhost/probe/sr_rehydrate?type=urn:uuid:6f1c2a9e-4b7d-4e2a-9c1f-3d8b5e0a7c42:1
+  error reply  application/yaml  {type: wrong type, message: myhost/probe serves urn:uuid:1d4e7b28-9c6a-4f3b-8e5d-2a9c7b6f4d13:2, not urn:uuid:6f1c2a9e-4b7d-4e2a-9c1f-3d8b5e0a7c42:1}
+```
+
+  The message names what serves the topic and what was asked for. Bases come first: an owner that
+  declares `x-bases` answers a request for any of them, and its list joins with ` or `. A request
+  with no `type=` is answered as it always was, so an older binding still gets the state, and a
+  mirror built from the wrong schema reads values that don't fit.
+
+## Liveliness
+
+Each owner declares a Zenoh liveliness token at `<topic>/sr_alive/<zid>`, where `<zid>` is its
+session's id. Mirrors subscribe to `<topic>/sr_alive/*`: a token appearing means the owner is
+there (and which session it is), and a token disappearing means it's gone. A mirror that hasn't
+finished a state fetch fetches again whenever a token appears.
+
+Nothing else happens when an owner goes away: mirrors keep their values. There's no tombstone.
+
+## Discovery: `sr_metadata`
+
+```
+GET myhost/probe/sr_metadata
+  myhost/probe/sr_metadata   application/yaml
+    topic: myhost/probe
+    owner: "2f7bf96e534faf50816f615173be8ba8"
+    type: "urn:uuid:6f1c2a9e-4b7d-4e2a-9c1f-3d8b5e0a7c42:1"
+    bases: []
+  myhost/probe/sr_metadata   x-spirisynq/done    (empty)
+```
+
+| To find | Query |
+| --- | --- |
+| every object | `**/sr_metadata` |
+| every object of a type, or of a subtype | `**/sr_metadata/<type>` |
+| the schema of every object of a type | `**/sr_type_schema/<type>` |
+| the owners that are alive | a liveliness query on `**/sr_alive/*` |
+| any of these under a prefix | `<prefix>/**/…` in place of `**/…` |
+
+Each object answers on its own key, so the replies say which object each came from. Queries must
+turn consolidation off, and target every queryable (`QueryTarget::All`).
+
+## Schemas: `sr_object_schema`
+
+`<topic>/sr_object_schema` and every `<topic>/sr_type_schema/<type>` answer with the type's
+schema as YAML, then a done reply. For `Probe`:
 
 ```yaml
-$defs:
-  Gimbal:
-    title: Gimbal
-    type: object
-    x-yaml-tag: '!Gimbal'
-    description: A gimbal.
-    properties:
-      pitch: {default: 0.0, type: number}
-    required: [pitch]
-  SyncableObjectMetadata:                     # result of sr_metadata
-    title: SyncableObjectMetadata
-    type: object
-    description: "Reply of sr_metadata: an object's address, YAML tags, and owner."
-    properties:
-      authoritive_node: {type: string}
-      classes: {items: {type: string}, type: array}
-      topic: {type: string}
-    required: [authoritive_node, classes, topic]
-$schema: https://json-schema.org/draft/2020-12/schema
-description: A probe.
-properties:
-  blob:
-    type: [string, 'null']
-    contentEncoding: base64
-    x-yaml-tag: '!!binary'
-    x-encoding: zenoh/bytes                   # field puts are raw bytes, not YAML
-    default: null
-  count: {default: null, type: [integer, 'null']}
-  gimbal:
-    anyOf: [{$ref: '#/$defs/Gimbal'}, {type: 'null'}]
-    default: null
-  mode: {default: idle, enum: [idle, run], type: string}
-  speed: {default: 0.0, description: metres per second, type: number}
-required: [blob, count, gimbal, mode, speed]
+"$schema": "https://json-schema.org/draft/2020-12/schema"
+x-spirisynq-schema: 3
+"$id": "urn:uuid:6f1c2a9e-4b7d-4e2a-9c1f-3d8b5e0a7c42:1"
 title: Probe
 type: object
-x-classes: ['!Probe', '!SyncableObject']
-x-rpc-endpoints:
-  countdown:
-    description: Count down from n.
-    parameters:
-      type: object
-      properties: {n: {type: integer}}
-      required: [n]
-      additionalProperties: false
-    x-generator: true
-    yields: {type: integer}
-    returns: {type: string}
-  set_speed:
-    description: Set the speed.
+description: A probe.
+properties:
+  speed:
+    type: number
+    description: metres per second
+    default: 0.0
+  blob:
+    type: string
+    contentEncoding: base64
+    x-yaml-tag: "!!binary"
+    default: ""
+  gimbal:
+    "$ref": "#/$defs/Gimbal"
+x-remote-methods:
+  add:
+    description: Add two numbers.
     parameters:
       type: object
       properties:
-        ramp: {default: false, type: boolean}
-        value: {type: number}
-      required: [value]
+        a:
+          type: integer
+        b:
+          type: integer
+          default: 0
+      required:
+        - a
       additionalProperties: false
-    returns: {type: 'null'}
-  sr_metadata:
-    description: Returns topic path, YAML type tags, and authoritative node ID.
-    parameters: {type: object, properties: {}, required: [], additionalProperties: false}
-    returns: {$ref: '#/$defs/SyncableObjectMetadata'}
-  sr_object_schema:
-    description: Returns the JSON Schema for this object's syncable fields and RPC endpoints.
-    parameters: {type: object, properties: {}, required: [], additionalProperties: false}
-    returns: {$ref: 'https://json-schema.org/draft/2020-12/schema'}
-  sr_rehydrate:
-    description: Returns the full current state of this object.
-    parameters: {type: object, properties: {}, required: [], additionalProperties: false}
-    returns: {$ref: '#'}
-x-spirisynq-schema: 2
-x-yaml-tag: '!Probe'
+    returns:
+      type: integer
+  fail:
+    parameters:
+      type: object
+      properties: {}
+      required: []
+      additionalProperties: false
+    returns:
+      type: "null"
+"$defs":
+  Gimbal:
+    title: Gimbal
+    type: object
+    x-yaml-tag: "!Gimbal"
+    x-sync: fields
+    description: A gimbal.
+    properties:
+      pitch:
+        type: number
+        default: 0.0
 ```
 
-## Implementer's checklist
+SpiriSynq's own keywords:
 
-Authoritative node, for one object at `P`:
+| Keyword | Where | Meaning |
+| --- | --- | --- |
+| `x-spirisynq-schema` | root | The schema format's version: `3`. (0.x wrote `2`.) |
+| `x-bases` | root | The `$id`s of the type's syncable base types. |
+| `x-remote-methods` | root | One entry per remote method: `parameters` (a JSON Schema for its arguments), `returns` (each reply's schema), and `description`. |
+| `x-key` | a remote method | The method's key template, if it isn't the method's name. |
+| `x-generator` | a remote method | It replies any number of times; without it, exactly once. |
+| `x-unguarded` | a remote method | Its key has no `@`: `<topic>/<method>`, which every matching wildcard reaches. |
+| `x-wasm` | root | The type's WASM code (see [Code](#code-sr-code)). |
+| `x-sync: fields` | a `$defs` entry | A `SubSyncableDataclass`: each of its fields has its own key. |
+| `x-yaml-tag` | a value or `$defs` entry | The tag the value travels with. |
+| `x-link` | a value | The `$id` a link's target must be, or list in its `x-bases`. |
+| `x-key-type: integer` | an `object` | Its mapping's keys are integers on the wire. |
+| `x-skip-rehydrate` | a property | Left out of the full state. |
+| `x-priority` | a property | Its QoS preset, if it isn't `data`: `real_time`, `interactive_high`, `interactive_low`, `data_high`, `data_low` or `background`. |
+| `x-reliable` | a property | It's sent reliably. |
+| `x-ignore-incoming` | a property | Only its owner's writes to it apply: the other processes ignore the rest. |
+| `x-lazy` | a property | Its owner publishes it only while someone listens. |
+| `x-python-type` | a value | The Python class of a value the schema can't otherwise describe; for display only. |
 
-- [ ] Implement `sr_rehydrate`, `sr_metadata` and `sr_object_schema`, and mount them at `P/sr_rehydrate`, `P/sr_metadata`, `P/sr_object_schema`, plus `P/sr_metadata/<Tag>` and `P/sr_type_schema/<Tag>` for each tag in the MRO
-- [ ] Declare `P/<method>` for each RPC method. Parse `;`-separated selector parameters, decode each one as YAML, and reply `application/yaml`, or send a `reply_err` string
-- [ ] For generator methods, send one reply per value, then a final `x-spirisynq/generator-done` reply
-- [ ] Describe every callable, including the three built-ins, in `x-rpc-endpoints`
-- [ ] Declare a publisher on `P/**`. Send each field change as a put at `P/<field path>` with `SourceInfo(publisher id, per-publisher counter)`
-- [ ] On shutdown, send a reliable delete on `P/**` from the same publisher, with the next `SourceInfo` in its sequence
-- [ ] Subscribe to `P/**`, apply puts from other nodes, and discard samples whose `(zid, eid)` is your publisher's
+A property whose name begins with `@` is an on-demand field. Code longer than 16 KiB is left out
+of the served schema, and fetched by hash.
 
-Mirror, for an object at `P`:
+## Remote calls
 
-- [ ] Subscribe to `P/**` **before** you rehydrate, so no update is lost in between
-- [ ] Query `P/sr_rehydrate`, then apply field puts as they arrive. Choose the decoder by the sample's encoding, using `x-encoding` from the schema to know which fields aren't YAML
-- [ ] To write, put to `P/<field>` with your own `SourceInfo`, and discard your own echoes
-- [ ] Mark the object deleted when a delete on `P/**` or `P` arrives
-- [ ] Discover objects with `**/sr_metadata[/<Tag>]` and `ConsolidationMode.NONE`
+A call is a Zenoh query on the method's key: `<topic>/@<method>`, or `<topic>/@` and its key
+template filled in. Zenoh's wildcards never match a chunk that starts with `@`, so a query reaches a
+method only when it writes the method's key out. A method with `x-unguarded` has no `@`: it answers
+on `<topic>/<method>` every query that matches that key, `**` included; for one with a key
+template, the template's part is still written out.
+
+- **Arguments** not in the key template are one YAML mapping in the query's payload, by name.
+  Selector parameters aren't used by SpiriSynq, and are left to the caller (a raw method can read
+  them, for example for an auth token).
+- **Replies.** Each value is one `application/yaml` reply on the method's key. A plain method
+  sends one; a generator, one per yielded value. A successful answer always ends with a reply
+  of encoding `x-spirisynq/done` and an empty payload. An answer that ends without it was cut
+  short: the call timed out, or the owner went away.
+- **Errors** are a Zenoh error reply, whose payload is `{type: <exception type>, message: <text>}`
+  as YAML. An error ends the call; no done reply follows.
+- **Consolidation** must be off, or Zenoh keeps only the last reply.
+
+```
+GET myhost/probe/@add        payload: {a: 2, b: 40}
+  myhost/probe/@add  application/yaml  42
+  myhost/probe/@add  x-spirisynq/done  (empty)
+
+GET myhost/probe/@fail       payload: {}
+  error reply       application/yaml  {type: ValueError, message: nope}
+```
+
+The built-in queries above (`sr_rehydrate`, `sr_metadata`, `sr_object_schema`) end with the done
+reply too.
+
+### Key templates
+
+A method with `x-key: read/data/{path:**}` answers on `@read/data/…`, a key it fills from its
+arguments. `x-key` leaves the `@` out; a template that starts with one is an error.
+`{name}` is one chunk; `{name:**}` is the rest of the key, zero or more chunks, and comes last.
+Each placeholder is a string argument, which goes in the key rather than in the payload. The
+owner's queryable is declared with `*` and `**` in place of the placeholders.
+
+Percent-encoding keeps placeholder values from acting as wildcards:
+
+| Character | `%` | `*` | `$` | `?` | `#` | `/` (in a `{name}` value only) |
+| --- | --- | --- | --- | --- | --- | --- |
+| Escape | `%25` | `%2A` | `%24` | `%3F` | `%23` | `%2F` |
+
+Decoding accepts exactly these escapes and no others, so each value has exactly one key, and an
+access rule on `@read/data/secret` can't be sidestepped with `@read/data/%73ecret`. An empty chunk
+is an error.
+
+### Wildcards stand for the topic only
+
+A query reaches a member (a remote method or a built-in query) when it ends with that member's
+key written out, and the object's key for it matches. `**/@add` calls `add` on every object that
+has one; `fleet/*/battery/@set_limit` calls `set_limit` on every battery under `fleet`. A query on
+`**` or `myhost/**` reaches nothing: for a method, zenoh never even delivers it, because no
+wildcard matches the `@` chunk. `**/@read` doesn't call `read(path="")` either, because `read`'s
+placeholder isn't written out. Each owner answers on its own key.
+
+(code-sr-code)=
+## Code: `sr_code`
+
+A type's WASM code is in its schema's `x-wasm`, one entry per piece of code, with a `hash`
+(`sha256:<hex>`) of its source text or module bytes. A `source` longer than 16 KiB is left out of
+the schema the owner serves. A mirror then fetches it from `<topic>/sr_code/<hex>`. The owner
+answers with the code's bytes (encoding `zenoh/bytes`), then a done reply, or with a `LookupError`
+if its type has no code with that hash. The mirror keeps the code only if its hash matches.
+
+## Checklist
+
+An owner of an object at `T`:
+
+- [ ] Declare a publisher for its fields, and put each change on `T/<field key>`, with
+  `SourceInfo`.
+- [ ] Subscribe to its field keys, except those that ignore incoming writes; apply every put
+  not from its own publisher, in arrival order, without putting it out again.
+- [ ] Declare the liveliness token `T/sr_alive/<zid>`.
+- [ ] Answer `T/sr_rehydrate`, `T/sr_metadata` and `T/sr_object_schema`, and the `<type>` mounts
+  for the type and each base.
+- [ ] Answer a state fetch that names a type (`sr_rehydrate?type=<id>`) only when `<id>` is the
+  type's `$id` or one of its `x-bases`. Otherwise answer with a `wrong type` error reply, and send
+  no field values.
+- [ ] Answer each remote method on its key; end each successful answer with a done reply.
+- [ ] If the type has code over 16 KiB, answer `T/sr_code/<hex>`.
+
+A mirror of an object at `T`:
+
+- [ ] Subscribe to its field keys and to `T/sr_alive/*`, **then** query
+  `T/sr_rehydrate?type=<the $id it wants>`. Treat a refused fetch as bad data about the
+  object, and keep any link that led there as a placeholder.
+- [ ] Apply puts from every process, in arrival order; for a field that ignores incoming
+  writes, only those from the owner's session.
+- [ ] To write a field, put on its key; to call a method, query its key with consolidation off.

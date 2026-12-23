@@ -1,0 +1,60 @@
+# The Rust core. Its own workflow, so template updates to lint-test.yml don't touch it.
+name: Rust
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+defaults:
+  run:
+    working-directory: rust
+
+jobs:
+  lint:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: "1.99.1"
+          components: clippy, rustfmt
+      - name: Check formatting
+        run: cargo fmt --check
+      - name: Lint
+        run: cargo clippy --locked --all-targets -- -D warnings
+
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: "1.99.1"
+          components: llvm-tools-preview
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-llvm-cov
+      # The extension module's coverage comes from its Python tests.
+      - uses: astral-sh/setup-uv@v10.3.3
+      - name: Install project
+        working-directory: .
+        run: uv sync --locked
+      - name: Test with 100% line and function coverage
+        working-directory: .
+        run: make rust-test
+
+  interpreters:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: cachix/install-nix-action@v31.11.3
+      - name: Rebuild the bundled interpreters
+        working-directory: .
+        run: make interpreters
+      - name: Check they match the committed ones
+        working-directory: .
+        run: git diff --exit-code -- rust/spirisynq-extism/interpreters

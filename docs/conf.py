@@ -24,6 +24,10 @@ extensions = [
     "sphinx.ext.napoleon",
     "sphinx.ext.viewcode",
     "sphinx.ext.intersphinx",
+    # Tabs, one per language, on the guide's pages. Every tab set shares the
+    # `lang` sync group, so choosing a language switches every example at once,
+    # and the choice is remembered across pages.
+    "sphinx_design",
 ]
 
 exclude_patterns = ["_build", "Thumbs.db", ".DS_Store"]
