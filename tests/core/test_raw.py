@@ -260,3 +260,21 @@ def test_raw_buffers_outlive_inputs_and_are_materialized_once(network):
     assert message.attachment == sample.attachment == b"offset"
     assert message.payload is message.payload
     assert message.attachment is message.attachment
+
+
+def test_payload_view_owns_immutable_storage():
+    import io
+
+    data = bytearray(b"example")
+    sample = _core.Sample(data, "zenoh/bytes")
+    view = sample.payload_view
+    data.clear()
+    del sample
+    assert view.readonly and view.c_contiguous and view.format == "B"
+    assert bytes(view) == b"example"
+    with pytest.raises((TypeError, BufferError)):
+        io.BytesIO(b"x").readinto(view.obj)
+    tail = view[2:]
+    view.release()
+    assert tail == b"ample"
+    assert _core.Sample(b"", "zenoh/bytes").payload_view == b""

@@ -19,7 +19,7 @@ use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError, Weak};
 use std::thread::JoinHandle;
 use std::time::Duration;
 
-pub use net::{ZenohBytes, is_timeout, zenoh_qos};
+pub use net::{Contiguous, ZenohBytes, is_timeout, zenoh_qos};
 use spirisynq_core::{Notice, RequestId, Session, Zid};
 pub use zenoh;
 use zenoh::Wait;

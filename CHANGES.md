@@ -4,6 +4,10 @@
 
 ### Features
 
+- Python raw methods can opt into a read-only `memoryview` with
+  `@remote_method_raw(buffer=True)`. A contiguous Zenoh query payload goes straight
+  to consumers such as `os.pwrite` without a Python `bytes` copy. The default stays `bytes`.
+
 - Python checks synchronous RPC and incoming callback steps on return after 100 ms.
   At 200 ms it requests a `TimeoutError` in the handler thread by default. Injection can
   interrupt cleanup and can be delayed by blocking I/O. Set `handler_policy="return-only"`

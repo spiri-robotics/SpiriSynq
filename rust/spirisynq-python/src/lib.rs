@@ -19,7 +19,7 @@ use pyo3::create_exception;
 use pyo3::exceptions::{PyException, PyValueError};
 use pyo3::prelude::*;
 use pyo3::pybacked::PyBackedBytes;
-use pyo3::types::{PyBytes, PyDict};
+use pyo3::types::{PyBytes, PyDict, PyMemoryView};
 use spirisynq_core::{self as core, CallOptions, Priority, Qos, QosOverride, QueryId, Session};
 use spirisynq_extism::Limits;
 use spirisynq_schema::{Role as CodeRole, TypeId, TypeSchema};
@@ -95,6 +95,38 @@ impl CallReplies {
     }
 }
 
+/// A memoryview keeps this immutable exporter alive independently of the query.
+#[pyclass(frozen, module = "SpiriSynq._core")]
+struct PayloadBuffer(spirisynq_zenoh::Contiguous);
+
+#[pymethods]
+impl PayloadBuffer {
+    #[allow(unsafe_code)]
+    unsafe fn __getbuffer__(
+        slf: Bound<'_, Self>,
+        view: *mut pyo3::ffi::Py_buffer,
+        flags: std::ffi::c_int,
+    ) -> PyResult<()> {
+        let data = slf.get().0.as_ref();
+        // SAFETY: CPython supplies the Py_buffer. FillInfo rejects writable requests and
+        // retains slf until PyBuffer_Release. The frozen exporter owns the stable slice.
+        let result = unsafe {
+            pyo3::ffi::PyBuffer_FillInfo(
+                view,
+                slf.as_ptr(),
+                data.as_ptr().cast_mut().cast(),
+                data.len() as isize,
+                1,
+                flags,
+            )
+        };
+        if result < 0 {
+            return Err(PyErr::fetch(slf.py()));
+        }
+        Ok(())
+    }
+}
+
 /// A payload with its zenoh encoding and optional attachment, for fields and methods with their
 /// own encoding.
 #[pyclass(frozen, eq, module = "SpiriSynq._core")]
@@ -111,6 +143,12 @@ impl Sample {
             encoding,
             attachment: attachment.map(|a| spirisynq_zenoh::ZenohBytes(raw::outgoing(a)).into()),
         })
+    }
+
+    #[getter]
+    fn payload_view<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyMemoryView>> {
+        let owner = Bound::new(py, PayloadBuffer((&self.0.payload).into()))?;
+        PyMemoryView::from(owner.as_any())
     }
 
     #[getter]

@@ -51,8 +51,8 @@ class Query:
     """The key it was called on."""
     parameters: dict[str, str] = field(default_factory=dict)
     """The selector's parameters, such as an auth token."""
-    payload: bytes | None = None
-    """The query's payload: a raw remote method's own data. `None` for other methods."""
+    payload: bytes | memoryview | None = None
+    """Bytes by default, a read-only memoryview with `buffer=True`, or `None` when absent."""
     encoding: str | None = None
     attachment: bytes | None = None
 
@@ -200,6 +200,7 @@ class RemoteMethod:
         key: str | None = None,
         timeout: float | None = None,
         raw: bool = False,
+        buffer: bool = False,
         generator: bool | None = None,
         guard: bool = True,
     ):
@@ -209,6 +210,7 @@ class RemoteMethod:
         self.key = key
         self.timeout = timeout
         self.raw = raw
+        self.buffer = buffer
         self.guard = guard
         self.before_call_func: Callable | None = None
         self.after_call_func: Callable | None = None
@@ -318,7 +320,7 @@ class RemoteMethod:
         run = session._watchdog.run
         label = f"{obj.synq_absolute_path}: {self.name}"
         try:
-            query = _query(call) if self.raw else None
+            query = _query(call, buffer=self.buffer) if self.raw else None
             kwargs = self._owner_args(call, query)
             args = (obj, query) if self.raw else (obj,)
             if inspect.isgeneratorfunction(self.func):
@@ -345,7 +347,7 @@ class RemoteMethod:
         """Answer one incoming call to an `async def` method, on the session's loop."""
         node = obj.synq_session.node
         try:
-            query = _query(call) if self.raw else None
+            query = _query(call, buffer=self.buffer) if self.raw else None
             kwargs = self._owner_args(call, query)
             if self.raw:
                 async with contextlib.aclosing(self.func(obj, query, **kwargs)) as replies:
@@ -366,7 +368,7 @@ class RemoteMethod:
             return {}
         given = dict(call.args) if isinstance(call.args, dict) else {}
         if query is not None and query.encoding == YAML:
-            decoded = _core.yaml_load(query.payload)
+            decoded = _core.yaml_load(bytes(query.payload))
             if isinstance(decoded, dict):
                 given = decoded
         given.update(call.key_args)
@@ -412,12 +414,12 @@ def _yielded(hint) -> Any:
     return args[0] if args else Any
 
 
-def _query(call: _core.Call) -> Query:
+def _query(call: _core.Call, *, buffer: bool = False) -> Query:
     payload = call.payload
     return Query(
         key=call.key,
         parameters=parse_parameters(call.parameters),
-        payload=None if payload is None else payload.payload,
+        payload=None if payload is None else (payload.payload_view if buffer else payload.payload),
         encoding=None if payload is None else payload.encoding,
         attachment=None if payload is None else payload.attachment,
     )
@@ -763,13 +765,14 @@ def remote_method_raw(
     key: str | None = None,
     timeout: float | None = None,
     generator: bool = False,
+    buffer: bool = False,
     guard: bool = True,
 ):
     """A remote method that gets the raw `Query` and returns or yields replies. With
     `generator=True`, callers get a stream of values, not one. `guard` is as for
-    `remote_method`."""
+    `remote_method`. Set `buffer=True` to receive a read-only memoryview in `query.payload`."""
     if func is not None:
-        return RemoteMethod(func, raw=True)
+        return RemoteMethod(func, raw=True, buffer=buffer)
     return lambda f: RemoteMethod(
-        f, key=key, timeout=timeout, raw=True, generator=generator, guard=guard
+        f, key=key, timeout=timeout, raw=True, generator=generator, guard=guard, buffer=buffer
     )

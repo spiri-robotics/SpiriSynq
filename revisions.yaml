@@ -220,3 +220,9 @@ revisions:
       Describe Python callback delivery on the native session driver and direct RPC replies.
     author: Spiri Robotics
     draft: true
+  - revision: "0.30"
+    date: 2026-12-24
+    summary: >-
+      Explain read-only query buffers and direct file writes in Python raw methods.
+    author: Spiri Robotics
+    draft: true

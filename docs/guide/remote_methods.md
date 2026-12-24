@@ -875,6 +875,30 @@ def length(self, call: Call, data: bytes) -> None:
     call.send_sync(data)
 ```
 
+By default, `query.payload` is `bytes` when present. Use `buffer=True` to receive a read-only
+`memoryview` instead. A contiguous payload shares Zenoh's storage. SpiriSynq joins fragments
+once when a single view needs them. The view and its slices keep the storage alive after
+the call returns. Use `bytes(query.payload)` for a separate copy or to call bytes methods
+such as `decode()`. Attachments and replies still use bytes.
+
+For example, a file owner with an open descriptor can write a block directly on systems
+with `os.pwrite`. The caller gets the actual count so it can handle a short write.
+
+```python
+@remote_method_raw(buffer=True)
+def write_at(self, query: Query) -> Reply:
+    offset = int.from_bytes(query.attachment, "big")
+    return Reply.encode(os.pwrite(self.fd, query.payload, offset))
+
+@write_at.before_call
+def write_at(self, call: Call, block: bytes, offset: int) -> None:
+    call.send_sync(block, attachment=offset.to_bytes(8, "big"))
+```
+
+A synchronous write holds the delivery thread and is subject to the session's handler
+limits. For potentially slow storage, use an async generator and await
+`asyncio.to_thread(os.pwrite, self.fd, query.payload, offset)`.
+
 For a sustained stream, use an async generator annotated `AsyncIterator[Reply]` with
 `generator=True`. Await nonblocking operations between chunks. Yielding a reply alone
 doesn't give other tasks a turn. A synchronous generator annotated `Iterator[Reply]`

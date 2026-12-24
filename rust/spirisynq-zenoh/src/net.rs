@@ -24,6 +24,27 @@ use zenoh::session::{EntityGlobalId, ZenohId};
 #[derive(Debug, Clone)]
 pub struct ZenohBytes(pub ZBytes);
 
+/// A stable, contiguous payload for bindings that lend its address to a caller.
+/// Keep the original allocation for a single Zenoh slice. Join fragments once.
+pub struct Contiguous(ZBytes);
+
+impl From<&Payload> for Contiguous {
+    fn from(payload: &Payload) -> Self {
+        if let Some(bytes) = payload.downcast_ref::<ZenohBytes>()
+            && bytes.0.slices().nth(1).is_none()
+        {
+            return Self(bytes.0.clone());
+        }
+        Self(payload.bytes().into_owned().into())
+    }
+}
+
+impl AsRef<[u8]> for Contiguous {
+    fn as_ref(&self) -> &[u8] {
+        self.0.slices().next().unwrap_or_default()
+    }
+}
+
 impl Bytes for ZenohBytes {
     fn bytes(&self) -> Cow<'_, [u8]> {
         self.0.to_bytes()

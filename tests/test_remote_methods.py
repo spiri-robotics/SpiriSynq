@@ -2,6 +2,7 @@
 
 import asyncio
 import contextvars
+import os
 import struct
 import subprocess
 import sys
@@ -393,13 +394,14 @@ def test_raw_call_builds_one_query(pair, monkeypatch):
     built = []
     original = remote_callables._query
 
-    def tracked(call):
-        query = original(call)
+    def tracked(call, *, buffer):
+        query = original(call, buffer=buffer)
         built.append(query)
         return query
 
     monkeypatch.setattr(remote_callables, "_query", tracked)
     assert mirror.write("logs/a", 7, b"hi") == "logs/a@7:hi:{'a': '1'}"
+    assert isinstance(built[0].payload, bytes)
     assert [q.payload for q in built] == [b"hi"]
     assert mirror.snapshot(quality=75).jpeg == b"\xff\xd8K\xff\xd9"
     assert len(built) == 2
@@ -517,3 +519,47 @@ def test_sync_raw_and_hooks(other, monkeypatch):
     assert list(mirror.blocks()) == [3, 2]
     assert asyncio.run(mirror.put.as_async("a", b"b")) == "ab"
     sink.close()
+
+
+def test_raw_payload_buffer(other, tmp_path, open_session):
+    retained = []
+
+    @dataclass
+    class Sink(SyncableObject):
+        synq_type_id = "392d6d35-4321-440c-9c76-5be4b491c7b9:1"
+
+        @remote_method_raw(buffer=True)
+        def write(self, query: Query) -> Reply:
+            assert query.encoding == "zenoh/bytes"
+            assert query.attachment == b"offset"
+            view = query.payload
+            assert isinstance(view, memoryview) and view.readonly
+            retained.append(view[1:])
+            if hasattr(os, "pwrite"):
+                return Reply.encode(os.pwrite(file.fileno(), view, 7))
+            file.seek(7)
+            return Reply.encode(file.write(view))
+
+        @write.before_call
+        def write(self, call: Call, block: bytes) -> None:
+            call.send_sync(block, attachment=b"offset")
+
+        @remote_method_raw(buffer=True, generator=True)
+        async def echo(self, query: Query, n: int) -> AsyncIterator[Reply]:
+            assert isinstance(query.payload, memoryview)
+            await asyncio.sleep(0)
+            yield Reply.encode(n)
+
+    owner = open_session("writer")
+    sink = Sink("buffer", synq_authoritive=True, synq_session=owner)
+    mirror = Sink.from_topic("writer/buffer", session=other)
+    data = bytes(range(256)) * 4096
+    with (tmp_path / "data").open("w+b", buffering=0) as file:
+        assert mirror.write(b"") == 0
+        assert mirror.write(data) == len(data)
+        file.seek(0)
+        assert file.read() == bytes(7) + data
+    assert list(mirror.echo(42)) == [42]
+    sink.close()
+    owner.close()
+    assert retained == [b"", data[1:]]

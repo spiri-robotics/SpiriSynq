@@ -811,9 +811,11 @@ A Cargo workspace in `rust/`. Lower crates know nothing about the ones above the
   protocol itself where it needs to (a call's YAML payload and its `done` reply).
   `_core.scout` is tested with a fake node answering a scout over loopback unicast UDP, not
   multicast.
-- Raw payloads (`_core.Sample`) are copied once into and out of Python. Zero-copy, including
-  shared memory, would need Python's buffer protocol, which PyO3 only offers as `unsafe`. Left
-  for when it's needed; it would go in the unsafe table below.
+- Incoming raw methods with `buffer=True` use `_core.Sample.payload_view`. A Python
+  memoryview owns a frozen exporter containing a `Contiguous` handle. One Zenoh slice
+  stays shared. Multiple slices are joined once, and non-Zenoh storage is copied into
+  an owned buffer. The view can outlive both the query and session. Raw methods that
+  expect bytes still use `_core.Sample.payload`.
 - The two CPython calls in the watchdog are listed in the unsafe table below.
 - Packaging: maturin builds the wheel (abi3, Python 3.13 and up). `uv sync` rebuilds the
   extension when Rust sources change (`tool.uv.cache-keys`). Platform wheels for PyPI need
@@ -869,6 +871,7 @@ wasmtime, wasm-bindgen) is not SpiriSynq's own code and isn't listed.
 
 | Where | Why | Status |
 | --- | --- | --- |
+| `spirisynq-python/src/lib.rs`, `PayloadBuffer::__getbuffer__` | `PyBuffer_FillInfo` fills the caller’s buffer descriptor and retains the frozen exporter until release. Its immutable slice stays at a stable address and writable requests fail. | implemented |
 | `spirisynq-python/src/watchdog.rs`, `thread_id` | Get CPython's thread identifier while attached. Preserve its bit pattern across the signed PyO3 declaration. | implemented |
 | `spirisynq-python/src/watchdog.rs`, `set_timeout` | CPython's `PyThreadState_SetAsyncExc` takes an active thread id and borrows the built-in exception class or clears the pending exception on null. The interpreter is attached. Arbitrary interruption can leave application state inconsistent. | implemented |
 | `spirisynq-c`: every exported `extern "C"` function | A C API receives raw pointers (strings, buffers, handles) from C/C++ code; Rust can't check them, so reading them is `unsafe` by definition. Each function checks for null and documents what the caller must guarantee. Unavoidable for a C API. | expected, not written yet |
