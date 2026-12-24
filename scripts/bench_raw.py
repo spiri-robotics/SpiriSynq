@@ -36,6 +36,19 @@ class Peer(SyncableObject):
     async def write(self, call: Call, data: bytes) -> None:
         await call.send(data, encoding="zenoh/bytes", attachment=b"offset")
 
+    @remote_method_raw
+    async def hooked(self, query: Query) -> AsyncIterator[Reply]:
+        yield Reply.encode(len(query.payload))
+
+    @hooked.before_call
+    async def hooked(self, call: Call, data: bytes) -> None:
+        await call.send(data, encoding="zenoh/bytes", attachment=b"offset")
+
+    @hooked.after_call
+    async def hooked(self, replies) -> AsyncIterator[int]:
+        async for reply in replies:
+            yield reply.decode()
+
     @remote_method_raw(generator=True)
     async def read(self, query: Query) -> AsyncIterator[Reply]:
         for chunk in CHUNKS:
@@ -69,6 +82,11 @@ def run(peer):
             size = peer.write(chunk)
             assert size == MIB
 
+    def upload_hooked():
+        for chunk in CHUNKS:
+            size = peer.hooked(chunk)
+            assert size == MIB
+
     def download():
         size = sum(map(len, peer.read()))
         assert size == len(CHUNKS) * MIB
@@ -79,6 +97,7 @@ def run(peer):
     measure("ordinary RPC", ping, 200)
     measure("one-byte raw RPC", small, 150)
     measure("raw writes", upload, 2, len(CHUNKS))
+    measure("raw writes with reply hook", upload_hooked, 2, len(CHUNKS))
     measure("streamed reads", download, 2, len(CHUNKS))
 
 

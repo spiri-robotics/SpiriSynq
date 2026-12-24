@@ -3,6 +3,8 @@
 import asyncio
 import contextvars
 import struct
+import subprocess
+import sys
 import time
 from collections.abc import AsyncIterator, Iterator
 from dataclasses import dataclass, field
@@ -415,3 +417,33 @@ def test_call_loop_reuses_idle_workers_and_isolates_calls():
     assert finished == [True]
     assert run(call(timer=True)).is_closed()
     assert context.get() is None
+
+
+def test_raw_calls_and_hooks_need_no_waiting_thread(pair, monkeypatch):
+    _, mirror = pair
+
+    async def unexpected(*args, **kwargs):
+        raise AssertionError("reply consumed a worker thread")
+
+    monkeypatch.setattr(asyncio, "to_thread", unexpected)
+    assert mirror.write("logs/a", 7, b"hi") == "logs/a@7:hi:{'a': '1'}"
+    assert mirror.history_since(2) == [121, 122]
+
+    async def concurrent():
+        return await asyncio.gather(*(mirror.write.as_async("x", i, b"hi") for i in range(32)))
+
+    assert asyncio.run(concurrent()) == [f"x@{i}:hi:{{'a': '1'}}" for i in range(32)]
+
+
+def test_idle_rpc_loop_closes_at_interpreter_shutdown():
+    # Python prints an exception from __del__ on stderr but still exits successfully.
+    program = """
+import asyncio
+from SpiriSynq.remote_callables import _run_call
+assert _run_call(asyncio.to_thread(int, "42")) == 42
+"""
+    process = subprocess.run(
+        [sys.executable, "-c", program], capture_output=True, text=True, check=True, timeout=10
+    )
+    assert "Exception ignored" not in process.stderr, process.stderr
+    assert "PythonFinalizationError" not in process.stderr, process.stderr

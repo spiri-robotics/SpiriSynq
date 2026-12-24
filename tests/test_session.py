@@ -238,3 +238,59 @@ def test_sessions_close_at_exit(open_session):
     s = open_session("exiting")
     _close_all()
     assert s._closed.is_set()
+
+
+def test_async_waiters_timeout_cancel_and_close(session):
+    async def main():
+        for timeout in (0, 0.01):
+            with pytest.raises(TimeoutError, match="no reply in time"):
+                await anext(session.areplies("missing", timeout))
+            assert "missing" not in session._reply_waiters
+            assert "missing" not in session._requests
+
+        pending = asyncio.create_task(anext(session.areplies("cancel", None)))
+        await asyncio.sleep(0)
+        assert "cancel" in session._reply_waiters
+        pending.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await pending
+        assert "cancel" not in session._reply_waiters
+
+        pending = asyncio.create_task(anext(session.areplies("closing", None)))
+        await asyncio.sleep(0)
+        assert "closing" in session._reply_waiters
+        session.close()
+        with pytest.raises(RuntimeError, match="session is closed"):
+            await asyncio.wait_for(pending, 1)
+
+    asyncio.run(main())
+
+
+def test_abandoned_requests_discard_late_replies(session, monkeypatch):
+    from types import SimpleNamespace
+
+    class End:
+        request = "late"
+
+    monkeypatch.setattr(session_module._core, "RequestEnded", End)
+    item = SimpleNamespace(request="late", value=b"chunk", error=None)
+    session._post_reply(item)
+    replies = session.replies("late", 1)
+    assert next(replies) == (b"chunk", None)
+    replies.close()
+    session._post_reply(item)
+    assert "late" not in session._requests
+    session._post_reply(End())
+    assert "late" not in session._discarding
+
+    async def partial():
+        replies = session.areplies("late", 1)
+        session._post_reply(item)
+        session._post_reply(item)
+        session._post_reply(End())
+        assert await anext(replies) == (b"chunk", None)
+        await replies.aclose()
+        assert "late" not in session._requests
+        assert "late" not in session._discarding
+
+    asyncio.run(partial())

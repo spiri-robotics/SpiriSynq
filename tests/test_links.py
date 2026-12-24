@@ -122,6 +122,8 @@ def test_a_link_to_another_type_is_refused_and_reported(other):
     warnings: list[str] = []
     handler = logger.add(warnings.append, level="WARNING", format="{message}")
     try:
+        # This is a live update. Wait for the subscription to reach the owner.
+        wait_for(lambda: robot.synq_has_listeners("camera"))
         robot.camera = Link("host/robot/tripod")
         wait_for(lambda: isinstance(mirror.camera, ObjectNotFound))
         wait_for(lambda: len(bad) > 0)

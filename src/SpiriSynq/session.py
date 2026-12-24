@@ -180,7 +180,13 @@ class Session:
         self._objects: weakref.WeakValueDictionary[_core.ObjectId, SyncableObject] = (
             weakref.WeakValueDictionary()
         )
-        self._requests: dict[_core.RequestId, queue.SimpleQueue] = {}
+        self._requests: dict[_core.RequestId, queue.SimpleQueue] = collections.defaultdict(
+            queue.SimpleQueue
+        )
+        self._discarding: set[_core.RequestId] = set()
+        self._reply_waiters: dict[
+            _core.RequestId, tuple[asyncio.AbstractEventLoop, asyncio.Event]
+        ] = {}
         self._strands: dict[_core.ObjectId, _Strand] = {}
         self._delivered = threading.Condition(self._lock)
         self._waiting = 0  # threads in `wait`, handling a strand's notices themselves
@@ -244,18 +250,37 @@ class Session:
 
     def _request_queue(self, request: _core.RequestId) -> queue.SimpleQueue:
         with self._lock:
-            q = self._requests.get(request)
-            if q is None:
-                q = self._requests[request] = queue.SimpleQueue()
-            return q
+            return self._requests[request]
 
-    def _take(self, request, deadline: float | None):
-        q = self._request_queue(request)
+    def _post_reply(self, notice) -> None:
+        request = notice.request
+        with self._lock:
+            if request in self._discarding:
+                if isinstance(notice, _core.RequestEnded):
+                    self._discarding.remove(request)
+                return
+            self._requests[request].put(notice)
+            waiter = self._reply_waiters.pop(request, None)
+        if waiter is not None:
+            loop, ready = waiter
+            with contextlib.suppress(RuntimeError):  # the caller's loop may have closed
+                loop.call_soon_threadsafe(ready.set)
+
+    def _abandon(self, request) -> None:
+        # A caller can time out or stop iterating while the core is still sending.
+        # Drop queued data and ignore later replies until the terminal notice.
+        with self._lock:
+            q = self._requests.pop(request)
+            while not q.empty():
+                if isinstance(q.get_nowait(), _core.RequestEnded):
+                    return
+            if not self._closed.is_set():
+                self._discarding.add(request)
+
+    def _take(self, q, deadline: float | None):
         while True:
             wait = 0.1 if deadline is None else min(0.1, deadline - time.monotonic())
             if wait <= 0:
-                with self._lock:
-                    self._requests.pop(request, None)
                 raise TimeoutError("no reply in time")
             try:
                 return q.get(timeout=wait)
@@ -266,15 +291,23 @@ class Session:
     def notices(self, request, timeout: float | None) -> Iterator:
         """A request's notices, until it ends."""
         deadline = None if timeout is None else time.monotonic() + timeout
-        while True:
-            notice = self._take(request, deadline)
-            if isinstance(notice, _core.RequestEnded):
-                with self._lock:
-                    self._requests.pop(request, None)
-                if notice.end == "cut_short":
-                    raise TimeoutError("the call was cut short: no answer in time")
-                return
-            yield notice
+        q = self._request_queue(request)
+        try:
+            while True:
+                notice = self._take(q, deadline)
+                if isinstance(notice, _core.RequestEnded):
+                    break
+                yield notice
+        except (GeneratorExit, TimeoutError, RuntimeError):
+            self._abandon(request)
+            raise
+        self._end_request(request, notice)
+
+    def _end_request(self, request, notice) -> None:
+        with self._lock:
+            self._requests.pop(request, None)
+        if notice.end == "cut_short":
+            raise TimeoutError("the call was cut short: no answer in time")
 
     def replies(self, request, timeout: float | None) -> Iterator[tuple[Any, Any]]:
         """A call's replies as `(value, error)`, until it ends. `TimeoutError` if it's cut
@@ -284,10 +317,41 @@ class Session:
 
     async def areplies(self, request, timeout: float | None) -> AsyncIterator[tuple[Any, Any]]:
         """`replies`, for async code."""
-        replies = self.replies(request, timeout)
-        done = object()
-        while (item := await asyncio.to_thread(next, replies, done)) is not done:
-            yield item
+        loop = asyncio.get_running_loop()
+        deadline = None if timeout is None else loop.time() + timeout
+        q = self._request_queue(request)
+        try:
+            while True:
+                if deadline is not None and loop.time() >= deadline:
+                    raise TimeoutError("no reply in time")
+                # Register under the pump's lock so a reply cannot slip between
+                # the empty check and going to sleep.
+                with self._lock:
+                    if not q.empty():
+                        notice = q.get_nowait()
+                    else:
+                        if self._closed.is_set():
+                            raise RuntimeError("the session is closed")
+                        notice = None
+                        ready = asyncio.Event()
+                        self._reply_waiters[request] = loop, ready
+                if notice is None:
+                    try:
+                        async with asyncio.timeout_at(deadline):
+                            await ready.wait()
+                    except TimeoutError:
+                        raise TimeoutError("no reply in time") from None
+                    finally:
+                        with self._lock:
+                            self._reply_waiters.pop(request, None)
+                elif isinstance(notice, _core.RequestEnded):
+                    break
+                else:
+                    yield notice.value, notice.error
+        except (GeneratorExit, asyncio.CancelledError, TimeoutError, RuntimeError):
+            self._abandon(request)
+            raise
+        self._end_request(request, notice)
 
     # --- discovery ------------------------------------------------------------------------
 
@@ -359,7 +423,7 @@ class Session:
             changes = []
             while notice is not None:
                 if isinstance(notice, _REQUEST_NOTICES):
-                    self._request_queue(notice.request).put(notice)
+                    self._post_reply(notice)
                 else:
                     changes.append(notice)
                 notice = node.next_notice(0) if len(changes) < _BATCH else None
@@ -380,6 +444,17 @@ class Session:
 
     def _deliver(self, notices: list) -> None:
         """Queue notices on their objects' strands, and make sure those strands run."""
+        # A lone call with no earlier work can go straight to the executor. The
+        # pump is the only producer, so later changes cannot pass this submission.
+        if self.loop is None and len(notices) == 1 and isinstance(notices[0], _core.Call):
+            call = notices[0]
+            with self._lock:
+                strand = self._strands.get(call.object)
+                obj = self._objects.get(call.object)
+                idle = strand is None or (not strand and strand.owner is None)
+            if idle and obj is not None:
+                self._schedule_call(obj, call)
+                return
         start = []
         with self._delivered:
             for notice in notices:
@@ -512,6 +587,12 @@ class Session:
         if self._closed.is_set():
             return
         self._closed.set()
+        with self._lock:
+            waiters = list(self._reply_waiters.values())
+            self._reply_waiters.clear()
+        for loop, ready in waiters:
+            with contextlib.suppress(RuntimeError):
+                loop.call_soon_threadsafe(ready.set)
         self.node.close()
         if self._own_executor:
             self.executor.shutdown(wait=False, cancel_futures=True)

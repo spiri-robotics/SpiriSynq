@@ -10,6 +10,8 @@
 
 ### Fixes
 
+- Closing idle RPC loops at interpreter shutdown no longer tries to start a thread.
+  Calls that time out or stop reading discard outstanding replies.
 - A missing link's placeholder is ready to rebind as soon as it appears in the field.
   A reader could previously call `rebind()` before the handler was attached.
 - State fetches accept different versions of the owner's type and its bases, using the
@@ -20,6 +22,10 @@
 
 ### Improvements
 
+- Python remote calls reuse method signatures and resolved annotations. When an object has
+  no earlier changes waiting, its call can go straight to the executor. Async callers now
+  wake on replies without borrowing a thread for each item. Blocking calls with only a
+  send hook wait directly for their replies.
 - Python raw calls and replies pass immutable bytes to Zenoh without staging them in Rust
   vectors and release the GIL while sending. Watches and gets build Python bytes once per
   message. Raw handlers decode one query per call and reuse idle event loops on each thread.

@@ -202,11 +202,13 @@ class RemoteMethod:
     # The hooks: `@m.before_call` and `@m.after_call` keep the attribute bound to `m`.
     def before_call(self, func: Callable) -> RemoteMethod:
         """Run `func(self, call, *args)` on the caller to send the call."""
+        self.__dict__.pop("_signature", None)
         self.before_call_func = func
         return self
 
     def after_call(self, func: Callable) -> RemoteMethod:
         """Run `func(self, replies)` on the caller: it yields what the caller gets."""
+        self.__dict__.pop("_result_hint", None)
         self.after_call_func = func
         return self
 
@@ -243,7 +245,25 @@ class RemoteMethod:
     def placeholders(self) -> list[str]:
         return _PLACEHOLDER.findall(self.key or "")
 
+    @functools.cached_property
+    def _signature(self) -> inspect.Signature:
+        func, skip = self.caller_signature()
+        sig = inspect.signature(func)
+        params = list(sig.parameters.values())[skip:]
+        omit = self.query_params(func)
+        return sig.replace(parameters=[p for p in params if p.name not in omit])
+
+    @functools.cached_property
+    def _owner_parameters(self):
+        params = list(inspect.signature(self.func).parameters)[2 if self.raw else 1 :]
+        hints = hints_of(self.func)
+        return [(name, hints.get(name, Any)) for name in params]
+
     def return_hint(self) -> Any:
+        return self._result_hint
+
+    @functools.cached_property
+    def _result_hint(self) -> Any:
         """What each value a caller gets is: the method's return type, or what it yields."""
         if self.after_call_func is not None:
             hint = hints_of(self.after_call_func).get("return", Any)
@@ -295,11 +315,9 @@ class RemoteMethod:
             _reply_error(node, call, e)
 
     def _owner_args(self, call: _core.Call, query: Query | None = None) -> dict[str, Any]:
-        sig = inspect.signature(self.func)
-        params = list(sig.parameters.values())[2 if self.raw else 1 :]
-        if not params and query is not None and query.encoding != YAML:
+        params = self._owner_parameters
+        if not params and (query is None or query.encoding != YAML):
             return {}
-        hints = hints_of(self.func)
         given = dict(call.args) if isinstance(call.args, dict) else {}
         if query is not None and query.encoding == YAML:
             decoded = _core.yaml_load(query.payload)
@@ -307,17 +325,16 @@ class RemoteMethod:
                 given = decoded
         given.update(call.key_args)
         kwargs = {}
-        for p in params:
-            hint = hints.get(p.name, Any)
+        for name, hint in params:
             if _is_query(hint):
                 if query is None:
                     query = _query(call)
-                kwargs[p.name] = query
-            elif p.name in given:
+                kwargs[name] = query
+            elif name in given:
                 try:
-                    kwargs[p.name] = from_value(given[p.name], hint)
+                    kwargs[name] = from_value(given[name], hint)
                 except BadValue as e:
-                    raise TypeError(f"argument `{p.name}`: {e}") from None
+                    raise TypeError(f"argument `{name}`: {e}") from None
         return kwargs
 
     def run_local(self, obj, args, kwargs):
@@ -373,7 +390,9 @@ class _CallRunner:
         self.loop = contextvars.Context().run(self.runner.get_loop)
 
     def __del__(self):
-        self.runner.close()
+        # Only idle loops are cached. Runner.close() may start an executor shutdown
+        # thread after Python has already stopped accepting new threads.
+        self.loop.close()
 
 
 _calls = threading.local()
@@ -478,14 +497,19 @@ class BoundRemoteMethod:
         m, obj = self._method, self._obj
         if obj.synq_authoritive:
             return m.run_local(obj, args, kwargs)
-        if self._python_hook("before_call_func") or self._python_hook("after_call_func"):
-            replies = self._aresults(args, kwargs)
-            if not m.is_generator and _running_loop() is None:
-                return _run_call(_aone(replies))
-            results = iterate_sync(replies)
-        else:
+        before = self._python_hook("before_call_func")
+        after = self._python_hook("after_call_func")
+        if before is None and after is None:
             request = self._send(self._bind(args, kwargs), raw_replies=True)
             results = self._plain(request)
+        elif not m.is_generator and _running_loop() is None:
+            if after is not None:
+                return _run_call(_aone(self._aresults(args, kwargs)))
+            # Only the send needs an async hook. Wait on this thread for the reply.
+            request = _run_call(self._start(args, kwargs))
+            results = self._plain(request)
+        else:
+            results = iterate_sync(self._aresults(args, kwargs))
         if m.is_generator:
             return results
         return _one(list(results))
@@ -540,12 +564,7 @@ class BoundRemoteMethod:
         )
 
     def _bind(self, args, kwargs) -> dict[str, Any]:
-        func, skip = self._method.caller_signature()
-        sig = inspect.signature(func)
-        params = list(sig.parameters.values())[skip:]
-        leave_out = self._method.query_params(func)
-        sig = sig.replace(parameters=[p for p in params if p.name not in leave_out])
-        bound = sig.bind(*args, **kwargs)
+        bound = self._method._signature.bind(*args, **kwargs)
         bound.apply_defaults()
         return dict(bound.arguments)
 
