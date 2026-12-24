@@ -755,6 +755,11 @@ A Cargo workspace in `rust/`. Lower crates know nothing about the ones above the
 
 ### The Python extension module
 
+- Raw publishers and watches share the node's Zenoh session. Publishers release the GIL
+  while sending. A watch without a capacity uses Zenoh's default FIFO. A bounded watch uses
+  a Rust callback that never waits for queue space. On the first failed enqueue it drops
+  the sender, so the reader drains the intact prefix and learns of overflow even if no
+  further sample arrives. Only the application knows how to resume its stream.
 - `SpiriSynq._core` is thin and private: a `Node` per zenoh session, whose methods are the
   engine's (`create_owner`, `set_field`, `call`, `reply`…). `run_wasm(object, name, args)`
   runs a WASM property or method on the node's Extism host, without the GIL. Objects and requests are opaque

@@ -727,13 +727,37 @@ separate Zenoh runtime.
 ::::{tab-item} Python
 :sync: python
 
-:::{note}
-The Python API of the escape hatches isn't designed yet. It will grow alongside the field
-settings. Until then, the session's `node` has the plain zenoh calls the `synq` command line
-uses, on the same zenoh session: `put(key, payload, encoding=..., attachment=...)`,
-`watch(key)` (read samples with `recv(timeout)`) and `get(key, parameters=..., payload=...,
-timeout=...)` (iterate over its replies). They may change before the API settles.
-:::
+The session's `node` exposes Zenoh directly. Use `node.put(key, payload, encoding=...,
+attachment=...)` for a single sample. Iterate over `node.get(key, parameters=..., payload=...,
+timeout=...)` for replies. For repeated sends, declare a publisher once.
+
+```python
+from SpiriSynq.session import current_session
+
+node = current_session.get().node
+publisher = node.publisher("files/data", reliable=True, block=True, priority="background")
+try:
+    publisher.put(b"chunk", encoding="zenoh/bytes", attachment=b"0")
+finally:
+    publisher.close()
+```
+
+The defaults are `priority="data"` and `reliable=False`. Priority takes a field priority name.
+By default a reliable publisher waits on congestion and a best-effort publisher drops samples.
+Set `block` explicitly to choose independently. A blocking put releases the Python GIL.
+
+On the receiving peer, open the watch before starting the transfer. Allow time for Zenoh to
+discover it. Read with `watch.recv(timeout)`, which returns a message or `None` on timeout.
+Without a timeout it waits until a sample arrives or the watch closes.
+
+- `node.watch("files/data")` uses Zenoh's FIFO. A full FIFO can stall other traffic.
+- `node.watch("files/data", capacity=32)` queues up to 32 samples. If another arrives while
+  full, the watch stops accepting samples immediately. Read the queued samples in order.
+  Every subsequent `recv()` raises `OverflowError`. Close the watch, open a new one and ask the
+  sender to resume at the first missing offset.
+
+Call `watch.close()` when done. Reliability cannot recover a local overflow. Track offsets or
+sequence numbers to detect gaps elsewhere in the transfer.
 ::::
 
 ::::{tab-item} TypeScript

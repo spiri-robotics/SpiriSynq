@@ -202,3 +202,9 @@ revisions:
       supply type IDs and which raw Zenoh operations Python exposes in RC2.
     author: Spiri Robotics
     draft: true
+  - revision: "0.27"
+    date: 2026-12-23
+    summary: >-
+      Document reusable Zenoh publishers and how a bounded Python watch reports overflow.
+    author: Spiri Robotics
+    draft: true

@@ -112,7 +112,7 @@ The schema lists methods under `x-remote-methods`, not `x-rpc-endpoints`. See
 | --- | --- |
 | A default session opened on import | Opened on first use. |
 | `Session(config=zenoh.Config(...))` | `Session(config)`, with zenoh's configuration as a dict or JSON5 text. |
-| `session.zenoh_session` | Gone: SpiriSynq no longer uses the `eclipse-zenoh` package. The shared session offers `node.put`, `node.get` and `node.watch`. RC2 has no raw queryable, declared publisher or callback subscriber. A watch reads with `recv()` and cannot answer queries. See [Escape hatches](../guide/objects.md#escape-hatches). |
+| `session.zenoh_session` | Gone: SpiriSynq no longer uses the `eclipse-zenoh` package. The shared session offers `node.put`, `node.get`, `node.publisher` and `node.watch`. A bounded watch reports overflow through `recv()`. For request handlers use raw remote methods. See [Escape hatches](../guide/objects.md#escape-hatches). |
 | `SpiriSynq.shutdown` | Gone: sessions close at exit by themselves, or with `session.close()`. |
 | `session.source_info()` | Gone. |
 

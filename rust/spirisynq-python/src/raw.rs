@@ -1,16 +1,18 @@
 //! zenoh without the engine: puts, subscribers and gets with no object behind them, and
 //! scouting. The `synq` command line uses them to watch the network and poke at it.
 
-use std::sync::Mutex;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex, Weak};
 use std::time::{Duration, Instant, UNIX_EPOCH};
 
-use pyo3::exceptions::{PyStopIteration, PyValueError};
+use pyo3::exceptions::{PyOverflowError, PyStopIteration, PyValueError};
 use pyo3::prelude::*;
 use pyo3::pybacked::PyBackedBytes;
 use pyo3::types::PyBytes;
 use spirisynq_zenoh::zenoh::config::WhatAmIMatcher;
-use spirisynq_zenoh::zenoh::handlers::FifoChannelHandler;
+use spirisynq_zenoh::zenoh::handlers::{FifoChannel, FifoChannelHandler, IntoHandler};
 use spirisynq_zenoh::zenoh::pubsub::Subscriber;
+use spirisynq_zenoh::zenoh::qos::CongestionControl;
 use spirisynq_zenoh::zenoh::query::{ConsolidationMode, QueryTarget, Reply, ReplyKeyExpr};
 use spirisynq_zenoh::zenoh::sample::Sample as ZSample;
 use spirisynq_zenoh::zenoh::scouting::Hello;
@@ -85,13 +87,13 @@ const SLICE: Duration = Duration::from_millis(100);
 /// `Err(())` once the channel is closed. Raises if a signal handler does.
 fn wait<T: Send>(
     py: Python<'_>,
-    channel: &FifoChannelHandler<T>,
+    receive: impl Fn(Duration) -> Result<Option<T>, ()> + Sync,
     deadline: Option<Instant>,
 ) -> PyResult<Result<Option<T>, ()>> {
     loop {
         let now = Instant::now();
         let slice = deadline.map_or(SLICE, |d| SLICE.min(d.saturating_duration_since(now)));
-        match py.detach(|| channel.recv_timeout(slice)) {
+        match py.detach(|| receive(slice)) {
             Ok(Some(item)) => return Ok(Ok(Some(item))),
             Ok(None) if deadline.is_some_and(|d| Instant::now() >= d) => return Ok(Ok(None)),
             Ok(None) => py.check_signals()?,
@@ -100,13 +102,128 @@ fn wait<T: Send>(
     }
 }
 
+/// A reusable publisher on the node's session. An in-flight put can finish after close.
+#[pyclass(frozen, module = "SpiriSynq._core")]
+pub struct Publisher {
+    node: Weak<crate::Inner>,
+    publisher: Mutex<Option<Arc<zenoh::pubsub::Publisher<'static>>>>,
+}
+
+impl Publisher {
+    pub(crate) fn declare(
+        node: &crate::Node,
+        key: &str,
+        qos: spirisynq_core::Qos,
+        block: Option<bool>,
+    ) -> PyResult<Self> {
+        let (priority, reliability, congestion) = spirisynq_zenoh::zenoh_qos(qos);
+        let congestion = match block {
+            Some(true) => CongestionControl::Block,
+            Some(false) => CongestionControl::Drop,
+            None => congestion,
+        };
+        let publisher = node
+            .zenoh()?
+            .declare_publisher(key.to_owned())
+            .priority(priority)
+            .reliability(reliability)
+            .congestion_control(congestion)
+            .wait()
+            .map_err(zerr)?;
+        Ok(Self {
+            node: Arc::downgrade(&node.inner),
+            publisher: Mutex::new(Some(Arc::new(publisher))),
+        })
+    }
+}
+
+#[pymethods]
+impl Publisher {
+    /// Publish a sample. A congested transport can wait without holding the GIL.
+    #[pyo3(signature = (payload, encoding="application/yaml", attachment=None))]
+    fn put(
+        &self,
+        py: Python<'_>,
+        payload: PyBackedBytes,
+        encoding: &str,
+        attachment: Option<PyBackedBytes>,
+    ) -> PyResult<()> {
+        let publisher = lock(&self.publisher)
+            .clone()
+            .ok_or_else(|| err("closed".into()))?;
+        if !self.node.upgrade().is_some_and(|n| lock(&n.node).is_some()) {
+            return Err(err("closed".into()));
+        }
+        py.detach(|| {
+            let mut put = publisher
+                .put(payload.to_vec())
+                .encoding(encoding.to_owned());
+            if let Some(a) = attachment {
+                put = put.attachment(a.to_vec());
+            }
+            put.wait().map_err(zerr)
+        })
+    }
+
+    /// Stop publishing. Does nothing if already stopped.
+    fn close(&self) {
+        drop(lock(&self.publisher).take());
+    }
+}
+
+#[derive(Clone)]
+enum Queue {
+    Fifo(FifoChannelHandler<ZSample>),
+    Stream(flume::Receiver<ZSample>, Arc<AtomicBool>),
+}
+
+impl Queue {
+    fn recv(&self, timeout: Duration) -> Result<Option<ZSample>, ()> {
+        match self {
+            Self::Fifo(channel) => channel.recv_timeout(timeout).map_err(|_| ()),
+            Self::Stream(channel, _) => match channel.recv_timeout(timeout) {
+                Ok(s) => Ok(Some(s)),
+                Err(flume::RecvTimeoutError::Timeout) => Ok(None),
+                Err(flume::RecvTimeoutError::Disconnected) => Err(()),
+            },
+        }
+    }
+}
+
 /// A subscriber: what's put on the keys its key expression matches.
 #[pyclass(frozen, module = "SpiriSynq._core")]
-pub struct Watch(Mutex<Option<Subscriber<FifoChannelHandler<ZSample>>>>);
+pub struct Watch(Mutex<Option<Subscriber<Queue>>>);
 
 impl Watch {
-    pub(crate) fn declare(zenoh: &zenoh::Session, key: &str) -> PyResult<Self> {
-        let subscriber = zenoh.declare_subscriber(key).wait();
+    pub(crate) fn declare(
+        zenoh: &zenoh::Session,
+        key: &str,
+        capacity: Option<usize>,
+    ) -> PyResult<Self> {
+        let builder = zenoh.declare_subscriber(key);
+        let subscriber = match capacity {
+            None => {
+                let (callback, receiver) = FifoChannel::default().into_handler();
+                builder.with((callback, Queue::Fifo(receiver))).wait()
+            }
+            Some(0) => return Err(PyValueError::new_err("capacity must be positive")),
+            Some(size) => {
+                let (sender, receiver) = flume::bounded(size);
+                let overflow = Arc::new(AtomicBool::new(false));
+                let queue = Queue::Stream(receiver, overflow.clone());
+                // Disconnect on the first loss. The reader gets the intact prefix, then
+                // an explicit error even if the dropped sample was the last one.
+                let sender = Mutex::new(Some(sender));
+                let callback = move |sample| {
+                    let mut tx = lock(&sender);
+                    if tx.as_ref().is_some_and(|t| t.try_send(sample).is_err()) {
+                        overflow.store(true, Ordering::Release);
+                        tx.take();
+                    }
+                };
+                builder.with((callback, queue)).wait()
+            }
+        };
         Ok(Watch(Mutex::new(Some(subscriber.map_err(zerr)?))))
     }
 }
@@ -124,8 +241,13 @@ impl Watch {
             let subscriber = subscriber.as_ref().ok_or_else(|| err("closed".into()))?;
             subscriber.handler().clone()
         };
-        match wait(py, &channel, deadline)? {
+        match wait(py, |t| channel.recv(t), deadline)? {
             Ok(sample) => Ok(sample.map(|s| Message::of(&s, true))),
+            Err(()) if matches!(channel, Queue::Stream(_, ref lost) if lost.load(Ordering::Acquire)) => {
+                Err(PyOverflowError::new_err(
+                    "watch overflowed, open a new watch",
+                ))
+            }
             Err(()) => Err(err("closed".into())),
         }
     }
@@ -171,7 +293,8 @@ impl Replies {
 
     fn __next__(&self, py: Python<'_>) -> PyResult<Message> {
         loop {
-            let Ok(Some(reply)) = wait(py, &self.0, None)? else {
+            let Ok(Some(reply)) = wait(py, |t| self.0.recv_timeout(t).map_err(|_| ()), None)?
+            else {
                 return Err(PyStopIteration::new_err(()));
             };
             // zenoh's own word that the get timed out ends it, as the channel closing does.
@@ -230,7 +353,11 @@ pub(crate) fn scout(
     let scout = zenoh::scout(matcher, config).wait();
     let scout = scout.map_err(zerr)?;
     let mut found = Vec::new();
-    while let Ok(Some(h)) = wait(py, &*scout, Some(deadline))? {
+    while let Ok(Some(h)) = wait(
+        py,
+        |t| scout.recv_timeout(t).map_err(|_| ()),
+        Some(deadline),
+    )? {
         found.push(hello(&h));
     }
     scout.stop();

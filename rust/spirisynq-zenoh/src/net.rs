@@ -107,7 +107,7 @@ pub fn is_timeout(reply: &Reply) -> bool {
 }
 
 /// A field's QoS in zenoh's terms. Reliable data blocks rather than drop when congested.
-fn zenoh_qos(qos: Qos) -> (Priority, Reliability, CongestionControl) {
+pub fn zenoh_qos(qos: Qos) -> (Priority, Reliability, CongestionControl) {
     let (reliability, congestion) = match qos.reliable {
         true => (Reliability::Reliable, CongestionControl::Block),
         false => (Reliability::BestEffort, CongestionControl::Drop),

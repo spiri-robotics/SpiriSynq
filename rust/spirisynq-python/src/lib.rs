@@ -313,9 +313,26 @@ impl Node {
         raw::put(&self.zenoh()?, key, &payload, encoding, attachment.as_ref())
     }
 
-    /// Watch what's put on the keys `key` matches.
-    fn watch(&self, key: &str) -> PyResult<raw::Watch> {
-        raw::Watch::declare(&self.zenoh()?, key)
+    /// Declare a reusable publisher. By default reliable publishers block on congestion.
+    #[pyo3(signature = (key, *, reliable=false, block=None, priority="data"))]
+    fn publisher(
+        &self,
+        key: &str,
+        reliable: bool,
+        block: Option<bool>,
+        priority: &str,
+    ) -> PyResult<raw::Publisher> {
+        let qos = Qos {
+            priority: priority_named(priority)?,
+            reliable,
+        };
+        raw::Publisher::declare(self, key, qos, block)
+    }
+
+    /// Watch matching puts. With a capacity, overflow stops the stream instead of blocking zenoh.
+    #[pyo3(signature = (key, *, capacity=None))]
+    fn watch(&self, key: &str, capacity: Option<usize>) -> PyResult<raw::Watch> {
+        raw::Watch::declare(&self.zenoh()?, key, capacity)
     }
 
     /// Query `key` with `parameters`, and a payload in `encoding` if given. Every queryable
@@ -697,5 +714,5 @@ mod _core {
         SchemaFetched,
     };
     #[pymodule_export]
-    use crate::raw::{Message, Replies, Watch, scout};
+    use crate::raw::{Message, Publisher, Replies, Watch, scout};
 }

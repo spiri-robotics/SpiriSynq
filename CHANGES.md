@@ -2,13 +2,19 @@
 
 ## Unreleased
 
+### Features
+
+- Python's `node.publisher` reuses a Zenoh publisher with configurable priority, reliability
+  and congestion control. `node.watch(key, capacity=n)` reports overflow after the last
+  queued sample, keeping a slow stream reader from stalling Zenoh.
+
 ### Fixes
 
 - State fetches accept different versions of the owner's type and its bases, using the
   same identity comparison as discovery. Unrelated types still get a `wrong type` reply.
 - Python finds editable distributions whose import name differs from their project name
   when a recorded `.pth` path points to the module. Explicit `synq_type_id` still wins.
-- The Python migration guide lists the limits of RC2's raw Zenoh access.
+- The Python migration guide describes raw Zenoh access on the shared session.
 
 ## 1.0.0rc2
 

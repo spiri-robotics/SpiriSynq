@@ -180,3 +180,63 @@ def test_a_call_nobody_answers_ends_at_the_timeout(network):
     reachable(caller, "raw/battery")
     assert list(caller.get("raw/battery/@set_limit", payload=b"{percent: 5}", timeout=0.3)) == []
     _ = obj
+
+
+def test_stream_publisher(network):
+    sender, receiver = network(2)
+    watch = receiver.watch("stream/**", capacity=16)
+    pub = sender.publisher("stream/x", reliable=True, block=True, priority="background")
+
+    def connected():
+        pub.put(b"ready")
+        return watch.recv(0.1) is not None
+
+    wait_until(connected)
+    pub.put(b"\x00\xff", encoding="zenoh/bytes", attachment=b"offset")
+    sample = watch.recv(5)
+    while sample.payload == b"ready":
+        sample = watch.recv(5)
+    assert (sample.key, sample.payload, sample.encoding, sample.attachment) == (
+        "stream/x",
+        b"\x00\xff",
+        "zenoh/bytes",
+        b"offset",
+    )
+    pub.close()
+    pub.close()
+    with pytest.raises(_core.SynqError, match="closed"):
+        pub.put(b"closed")
+    with pytest.raises(ValueError, match="priority"):
+        sender.publisher("stream/y", priority="fast")
+    with pytest.raises(_core.SynqError):
+        sender.publisher("bad//key")
+    pub = sender.publisher("stream/y", block=False)
+    sender.close()
+    with pytest.raises(_core.SynqError, match="closed"):
+        pub.put(b"closed")
+
+
+def test_full_stream_reports_loss_after_intact_prefix(network):
+    (node,) = network(1)
+    with pytest.raises(ValueError, match="positive"):
+        node.watch("stream/x", capacity=0)
+    watch = node.watch("stream/x", capacity=2)
+    assert watch.recv(0) is None
+    pub = node.publisher("stream/x", reliable=True)
+    # Local delivery is synchronous. An idle reader must never hold up other subscribers.
+    other = node.watch("stream/x", capacity=4)
+    for chunk in (b"one", b"two", b"three", b"four"):
+        pub.put(chunk)
+    assert [other.recv(1).payload for _ in range(4)] == [b"one", b"two", b"three", b"four"]
+    assert [watch.recv(1).payload for _ in range(2)] == [b"one", b"two"]
+    pub.put(b"five")
+    for _ in range(2):
+        with pytest.raises(OverflowError, match="overflow"):
+            watch.recv(0)
+    watch.close()
+    watch = node.watch("stream/x", capacity=1)
+    pub.put(b"restart")
+    assert watch.recv(1).payload == b"restart"
+    node.close()
+    with pytest.raises(_core.SynqError, match="closed"):
+        watch.recv(1)
