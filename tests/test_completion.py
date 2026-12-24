@@ -590,11 +590,13 @@ def type_into(argv: list[str], env: dict, keys: str) -> str:
     for chunk in re.split(r"(?<=\t)", keys):
         os.write(fd, chunk.encode())
         settle() if chunk.endswith("\t") else pump(0.2)
+    # Ctrl-U can erase the completed command with backspaces during shutdown.
+    completed = out
     os.write(fd, b"\x15exit\n")
     pump(0.3)
     shell.wait(timeout=5)
     os.close(fd)
-    screen = re.sub(r"\x1b\[[0-9;?]*[a-zA-Z]|\x1b[=>]", "", out.decode(errors="replace"))
+    screen = re.sub(r"\x1b\[[0-9;?]*[a-zA-Z]|\x1b[=>]", "", completed.decode(errors="replace"))
     while re.search(r"[^\x08]\x08", screen):  # apply backspaces
         screen = re.sub(r"[^\x08]\x08", "", screen)
     # A bell lands in the redisplay when a completion is ambiguous or found nothing. It sits between

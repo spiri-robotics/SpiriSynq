@@ -61,6 +61,7 @@
   Tests exercise nested RPCs over one connection and shutdown during a callback.
 - The three-peer write test waits for the direct subscription between mirrors.
   The refused-link test connects its signal before the initial state arrives.
+- Shell completion tests capture the completed line before clearing it on exit.
 - The zsh completion failure report can reuse its test directory so the original
   assertion remains visible.
 
