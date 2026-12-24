@@ -800,8 +800,6 @@ class SyncableObject:
         topic = mirror.synq_absolute_path
         placeholder = ObjectNotFound(topic)
         cls = type(mirror)
-        if not self._synq_replace(path, mirror, placeholder):
-            return  # that place holds something else already: nothing to replace here
 
         def rebind(timeout):
             known = self._synq_links.get(topic)
@@ -818,7 +816,10 @@ class SyncableObject:
             self._synq_replace(path, placeholder, found)
             return found
 
+        # Readers can call rebind as soon as the field changes.
         object.__setattr__(placeholder, "_rebind", rebind)
+        if not self._synq_replace(path, mirror, placeholder):
+            return  # that place holds something else already: nothing to replace here
         # An owner that refused the state says why: report it on the field that holds the link,
         # where a listener can see it. A target that simply never answered is not bad data.
         if mirror._synq_refused is not None:

@@ -10,6 +10,8 @@
 
 ### Fixes
 
+- A missing link's placeholder is ready to rebind as soon as it appears in the field.
+  A reader could previously call `rebind()` before the handler was attached.
 - State fetches accept different versions of the owner's type and its bases, using the
   same identity comparison as discovery. Unrelated types still get a `wrong type` reply.
 - Python finds editable distributions whose import name differs from their project name
