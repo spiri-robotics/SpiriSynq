@@ -16,6 +16,13 @@
   when a recorded `.pth` path points to the module. Explicit `synq_type_id` still wins.
 - The Python migration guide describes raw Zenoh access on the shared session.
 
+### Improvements
+
+- Python raw calls and replies pass immutable bytes to Zenoh without staging them in Rust
+  vectors and release the GIL while sending. Watches and gets build Python bytes once per
+  message. Raw handlers decode one query per call and reuse idle event loops on each thread.
+  `scripts/bench_raw.py` measures RPC latency and transfer rates over loopback TCP.
+
 ## 1.0.0rc2
 
 Install the candidate with `pip install spirisynq==1.0.0rc2` or `npm install spirisynq@next`.

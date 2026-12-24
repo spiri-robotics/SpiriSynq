@@ -3632,6 +3632,7 @@ dependencies = [
 name = "spirisynq-python"
 version = "0.1.0"
 dependencies = [
+ "bytes",
  "flume",
  "pyo3",
  "spirisynq-core",

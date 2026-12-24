@@ -1,6 +1,7 @@
 """Remote methods: calls from mirrors, streams, errors, key templates, hooks and raw methods."""
 
 import asyncio
+import contextvars
 import struct
 import time
 from collections.abc import AsyncIterator, Iterator
@@ -8,7 +9,7 @@ from dataclasses import dataclass, field
 
 import pytest
 
-from SpiriSynq import _core
+from SpiriSynq import _core, remote_callables
 from SpiriSynq.remote_callables import (
     Call,
     Query,
@@ -117,6 +118,15 @@ class Battery(SyncableObject):
         await call.send(
             data, encoding="text/plain", attachment=struct.pack("<Q", offset), parameters={"a": "1"}
         )
+
+    @remote_method_raw(generator=True)
+    async def echo(self, query: Query) -> AsyncIterator[Reply]:
+        yield Reply(query.payload)
+        yield Reply(query.attachment)
+
+    @echo.before_call
+    async def echo(self, call: Call, data: bytes) -> None:
+        await call.send(data, encoding="zenoh/bytes", attachment=b"end")
 
     @remote_method_raw(generator=True)
     async def chunks(self, query: Query, n: int) -> AsyncIterator[Reply]:
@@ -353,3 +363,55 @@ def test_a_call_to_a_closed_owner_fails(pair):
 def test_the_owner_passes_no_query_to_itself(pair):
     battery, _ = pair
     assert asyncio.run(battery.whoami.as_async()) == "owner"
+
+
+def test_raw_call_builds_one_query(pair, monkeypatch):
+    _, mirror = pair
+    built = []
+    original = remote_callables._query
+
+    def tracked(call):
+        query = original(call)
+        built.append(query)
+        return query
+
+    monkeypatch.setattr(remote_callables, "_query", tracked)
+    assert mirror.write("logs/a", 7, b"hi") == "logs/a@7:hi:{'a': '1'}"
+    assert [q.payload for q in built] == [b"hi"]
+    assert mirror.snapshot(quality=75).jpeg == b"\xff\xd8K\xff\xd9"
+    assert len(built) == 2
+    data = b"x" * (1 << 20)
+    assert list(mirror.echo(data)) == [data, b"end"]
+    assert [q.payload for q in built[2:]] == [data]
+
+
+def test_call_loop_reuses_idle_workers_and_isolates_calls():
+    context = contextvars.ContextVar("request", default=None)
+    finished = []
+
+    async def leftover():
+        try:
+            await asyncio.Event().wait()
+        finally:
+            finished.append(True)
+
+    async def call(*, spawn=False, timer=False):
+        assert context.get() is None
+        context.set("inside")
+        loop = asyncio.get_running_loop()
+        if spawn:
+            task = asyncio.create_task(leftover())
+            await asyncio.sleep(0)
+            assert not task.done()
+        if timer:
+            loop.call_later(60, finished.append, False)
+        return loop
+
+    run = remote_callables._run_call
+    first = run(call())
+    assert run(call()) is first
+    assert run(call(spawn=True)) is first
+    assert first.is_closed()
+    assert finished == [True]
+    assert run(call(timer=True)).is_closed()
+    assert context.get() is None

@@ -240,3 +240,23 @@ def test_full_stream_reports_loss_after_intact_prefix(network):
     node.close()
     with pytest.raises(_core.SynqError, match="closed"):
         watch.recv(1)
+
+
+def test_raw_buffers_outlive_inputs_and_are_materialized_once(network):
+    (node,) = network(1)
+    watch = node.watch("raw/buffers")
+    pub = node.publisher("raw/buffers")
+    data = bytearray(b"x" * (1 << 20))
+    meta = bytearray(b"offset")
+    sample = _core.Sample(data, "zenoh/bytes", meta)
+    pub.put(data, attachment=meta)
+    data.clear()
+    meta.clear()
+    message = watch.recv(1)
+    watch.close()
+    pub.close()
+    node.close()
+    assert message.payload == sample.payload == b"x" * (1 << 20)
+    assert message.attachment == sample.attachment == b"offset"
+    assert message.payload is message.payload
+    assert message.attachment is message.attachment

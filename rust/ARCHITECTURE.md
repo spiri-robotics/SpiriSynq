@@ -755,6 +755,11 @@ A Cargo workspace in `rust/`. Lower crates know nothing about the ones above the
 
 ### The Python extension module
 
+- A Python raw send wraps PyO3's `PyBackedBytes` in `bytes::Bytes::from_owner` and Zenoh's
+  `ZBytes`. The core keeps a `ZenohBytes` handle so the transport can reuse the same buffer.
+  PyO3 keeps immutable bytes alive and snapshots mutable bytearrays. Sending raw calls and
+  replies releases the GIL. At receive time a watch or get materializes Python bytes once.
+  Zenoh can still coalesce fragmented payloads, and the transport can copy data on the wire.
 - Raw publishers and watches share the node's Zenoh session. Publishers release the GIL
   while sending. A watch without a capacity uses Zenoh's default FIFO. A bounded watch uses
   a Rust callback that never waits for queue space. On the first failed enqueue it drops

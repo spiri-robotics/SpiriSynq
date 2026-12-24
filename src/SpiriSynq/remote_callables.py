@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import contextvars
 import functools
 import inspect
 import re
@@ -258,11 +259,11 @@ class RemoteMethod:
         """Answer one incoming call. Runs on a worker thread."""
         node = obj.synq_session.node
         try:
-            kwargs = self._owner_args(obj, call)
             if self.raw:
-                for reply in _iterate(self.func(obj, _query(call), **kwargs)):
-                    _reply_raw(node, call, reply)
-            elif self.is_generator:
+                _run_call(self.aserve(obj, call))
+                return
+            kwargs = self._owner_args(call)
+            if self.is_generator:
                 for value in _iterate(self.func(obj, **kwargs)):
                     node.reply(call.query, to_value(value))
             else:
@@ -278,10 +279,12 @@ class RemoteMethod:
         """Answer one incoming call to an `async def` method, on the session's loop."""
         node = obj.synq_session.node
         try:
-            kwargs = self._owner_args(obj, call)
+            query = _query(call) if self.raw else None
+            kwargs = self._owner_args(call, query)
             if self.raw:
-                async for reply in self.func(obj, _query(call), **kwargs):
-                    _reply_raw(node, call, reply)
+                async with contextlib.aclosing(self.func(obj, query, **kwargs)) as replies:
+                    async for reply in replies:
+                        _reply_raw(node, call, reply)
             elif self.is_generator:
                 async for value in self.func(obj, **kwargs):
                     node.reply(call.query, to_value(value))
@@ -291,21 +294,24 @@ class RemoteMethod:
         except Exception as e:
             _reply_error(node, call, e)
 
-    def _owner_args(self, obj, call: _core.Call) -> dict[str, Any]:
+    def _owner_args(self, call: _core.Call, query: Query | None = None) -> dict[str, Any]:
         sig = inspect.signature(self.func)
-        hints = hints_of(self.func)
         params = list(sig.parameters.values())[2 if self.raw else 1 :]
+        if not params and query is not None and query.encoding != YAML:
+            return {}
+        hints = hints_of(self.func)
         given = dict(call.args) if isinstance(call.args, dict) else {}
-        if self.raw and call.payload is not None and call.payload.encoding == YAML:
-            decoded = _core.yaml_load(call.payload.payload)
+        if query is not None and query.encoding == YAML:
+            decoded = _core.yaml_load(query.payload)
             if isinstance(decoded, dict):
                 given = decoded
         given.update(call.key_args)
-        query = _query(call)
         kwargs = {}
         for p in params:
             hint = hints.get(p.name, Any)
             if _is_query(hint):
+                if query is None:
+                    query = _query(call)
                 kwargs[p.name] = query
             elif p.name in given:
                 try:
@@ -358,10 +364,45 @@ async def _awaited(awaitable):
     return await awaitable
 
 
+class _CallRunner:
+    """One reusable loop per thread. Never install it as the thread's default loop."""
+
+    def __init__(self):
+        self.runner = asyncio.Runner(loop_factory=asyncio.new_event_loop)
+        # Runner captures a default context at initialization. Don't pin the first caller's.
+        self.loop = contextvars.Context().run(self.runner.get_loop)
+
+    def __del__(self):
+        self.runner.close()
+
+
+_calls = threading.local()
+
+
+def _run_call(coroutine):
+    """Run one complete call on this thread, with a fresh task and context each time."""
+    worker = getattr(_calls, "worker", None)
+    if worker is None:
+        worker = _calls.worker = _CallRunner()
+    try:
+        return worker.loop.run_until_complete(coroutine)
+    finally:
+        # Don't carry tasks, timers or queued callbacks over to the next request.
+        # asyncio has no public idle check. Retire unfamiliar loop implementations.
+        loop = worker.loop
+        if (
+            asyncio.all_tasks(loop)
+            or getattr(loop, "_ready", True)
+            or getattr(loop, "_scheduled", True)
+        ):
+            del _calls.worker
+            worker.runner.close()
+
+
 def _iterate(values) -> Iterator:
     """A generator's values, or an async generator's, in a plain loop."""
     if inspect.isasyncgen(values):
-        # A raw or async-generator method's replies, in order; each sent as it comes.
+        # A caller can suspend this iterator between replies, so it needs its own loop.
         loop = asyncio.new_event_loop()
         try:
             while True:
@@ -437,10 +478,17 @@ class BoundRemoteMethod:
         m, obj = self._method, self._obj
         if obj.synq_authoritive:
             return m.run_local(obj, args, kwargs)
-        results = self._results(args, kwargs)
+        if self._python_hook("before_call_func") or self._python_hook("after_call_func"):
+            replies = self._aresults(args, kwargs)
+            if not m.is_generator and _running_loop() is None:
+                return _run_call(_aone(replies))
+            results = iterate_sync(replies)
+        else:
+            request = self._send(self._bind(args, kwargs), raw_replies=True)
+            results = self._plain(request)
         if m.is_generator:
             return results
-        return _one(results)
+        return _one(list(results))
 
     def as_async(self, *args, **kwargs):
         """An awaitable for the result, or an async iterator for a generator method."""
@@ -534,13 +582,6 @@ class BoundRemoteMethod:
         except BadValue as e:
             raise RpcException("BadValue", str(e), topic=self._obj.synq_absolute_path) from None
 
-    def _results(self, args, kwargs) -> Iterator:
-        """The values the caller gets, from code that isn't async."""
-        if self._python_hook("before_call_func") or self._python_hook("after_call_func"):
-            return iterate_sync(self._aresults(args, kwargs))
-        request = self._send(self._bind(args, kwargs), raw_replies=True)
-        return self._plain(request)
-
     def _plain(self, request) -> Iterator:
         hint = self._method.return_hint()
         session = self._obj.synq_session
@@ -582,18 +623,14 @@ def _reply_hint(method: RemoteMethod) -> Any:
     return _yielded(hint) if method.is_generator else hint
 
 
-def _one(results: Iterator):
-    values = list(results)
+def _one(values: list):
     if len(values) != 1:
         raise RuntimeError(f"expected one result, got {len(values)}")
     return values[0]
 
 
 async def _aone(results: AsyncIterator):
-    values = [v async for v in results]
-    if len(values) != 1:
-        raise RuntimeError(f"expected one result, got {len(values)}")
-    return values[0]
+    return _one([v async for v in results])
 
 
 async def _local_agen(values):

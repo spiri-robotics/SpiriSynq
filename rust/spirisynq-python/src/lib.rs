@@ -77,9 +77,9 @@ impl Sample {
     #[pyo3(signature = (payload, encoding, attachment=None))]
     fn new(payload: PyBackedBytes, encoding: String, attachment: Option<PyBackedBytes>) -> Self {
         Sample(core::Sample {
-            payload: payload.to_vec().into(),
+            payload: spirisynq_zenoh::ZenohBytes(raw::outgoing(payload)).into(),
             encoding,
-            attachment: attachment.map(|a| a.to_vec().into()),
+            attachment: attachment.map(|a| spirisynq_zenoh::ZenohBytes(raw::outgoing(a)).into()),
         })
     }
 
@@ -310,7 +310,7 @@ impl Node {
         encoding: &str,
         attachment: Option<PyBackedBytes>,
     ) -> PyResult<()> {
-        raw::put(&self.zenoh()?, key, &payload, encoding, attachment.as_ref())
+        raw::put(&self.zenoh()?, key, payload, encoding, attachment)
     }
 
     /// Declare a reusable publisher. By default reliable publishers block on congestion.
@@ -347,7 +347,7 @@ impl Node {
         timeout: f64,
     ) -> PyResult<raw::Replies> {
         let timeout = seconds(Some(timeout))?.unwrap_or_default();
-        let payload = payload.as_ref().map(|p| (&p[..], encoding));
+        let payload = payload.map(|p| (p, encoding));
         raw::Replies::get(&self.zenoh()?, key, parameters, payload, timeout)
     }
 
@@ -556,6 +556,7 @@ impl Node {
     #[allow(clippy::too_many_arguments)]
     fn call_raw(
         &self,
+        py: Python<'_>,
         object: ObjectId,
         method: &str,
         key_args: Option<&Bound<'_, PyDict>>,
@@ -576,7 +577,8 @@ impl Node {
             timeout_ms,
         };
         let call = |s: &mut Session| s.call_raw(object.0, method, &key_args, payload, options);
-        Ok(RequestId(self.inner.calling(object.0, method, call)?))
+        let request = py.detach(|| self.inner.calling(object.0, method, call));
+        Ok(RequestId(request?))
     }
 
     /// Answer an incoming call with one value.
@@ -586,9 +588,9 @@ impl Node {
     }
 
     /// Answer an incoming call with one value in its own encoding.
-    fn reply_raw(&self, query: u64, sample: &Sample) -> PyResult<()> {
+    fn reply_raw(&self, py: Python<'_>, query: u64, sample: &Sample) -> PyResult<()> {
         let sample = sample.0.clone();
-        self.with(|s| s.reply_raw(QueryId(query), sample))
+        py.detach(|| self.with(|s| s.reply_raw(QueryId(query), sample)))
     }
 
     /// Answer an incoming call with an error, which ends it.

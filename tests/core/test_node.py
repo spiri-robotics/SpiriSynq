@@ -21,7 +21,8 @@ def incoming(node, path):
 def test_a_mirror_fetches_the_state_then_follows_the_owner(network, battery):
     a, b = network(2)
     owner = a.create_owner(TOPIC, battery)
-    a.set_field(owner, "voltage", 12.5)
+    # Seed state without a live put racing the initial fetch.
+    assert a.set_field_local(owner, "voltage", 12.5)
     copy = b.create_mirror(TOPIC, battery)
     got = incoming(b, "voltage")
     assert (got.object, got.data, got.origin) == (copy, 12.5, "rehydrate")

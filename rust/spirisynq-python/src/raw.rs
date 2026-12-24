@@ -9,6 +9,7 @@ use pyo3::exceptions::{PyOverflowError, PyStopIteration, PyValueError};
 use pyo3::prelude::*;
 use pyo3::pybacked::PyBackedBytes;
 use pyo3::types::PyBytes;
+use spirisynq_zenoh::zenoh::bytes::ZBytes;
 use spirisynq_zenoh::zenoh::config::WhatAmIMatcher;
 use spirisynq_zenoh::zenoh::handlers::{FifoChannel, FifoChannelHandler, IntoHandler};
 use spirisynq_zenoh::zenoh::pubsub::Subscriber;
@@ -21,17 +22,25 @@ use spirisynq_zenoh::zenoh::{self, Wait};
 use crate::hooks::lock;
 use crate::{err, seconds, zerr};
 
+/// Zenoh retains the immutable Python bytes until the last transport reference drops.
+/// PyO3 snapshots bytearrays when extracting PyBackedBytes.
+pub(crate) fn outgoing(bytes: PyBackedBytes) -> ZBytes {
+    bytes::Bytes::from_owner(bytes).into()
+}
+
 /// A sample or a reply, as zenoh carries it.
 #[pyclass(frozen, module = "SpiriSynq._core")]
 pub struct Message {
     /// Its key.
     #[pyo3(get)]
     key: String,
-    payload: Vec<u8>,
+    #[pyo3(get)]
+    payload: Py<PyBytes>,
     /// Its zenoh encoding, such as `application/yaml`.
     #[pyo3(get)]
     encoding: String,
-    attachment: Option<Vec<u8>>,
+    #[pyo3(get)]
+    attachment: Option<Py<PyBytes>>,
     /// When it was sent, in seconds since the Unix epoch, if it carries a timestamp.
     #[pyo3(get)]
     timestamp: Option<f64>,
@@ -41,42 +50,31 @@ pub struct Message {
 }
 
 impl Message {
-    fn of(sample: &ZSample, ok: bool) -> Self {
+    fn of(py: Python<'_>, sample: &ZSample) -> Self {
         let time = sample.timestamp().map(|t| t.get_time().to_system_time());
         let since = time.and_then(|t| t.duration_since(UNIX_EPOCH).ok());
         Message {
             key: sample.key_expr().to_string(),
-            payload: sample.payload().to_bytes().into_owned(),
+            payload: PyBytes::new(py, &sample.payload().to_bytes()).unbind(),
             encoding: sample.encoding().to_string(),
-            attachment: sample.attachment().map(|a| a.to_bytes().into_owned()),
+            attachment: sample
+                .attachment()
+                .map(|a| PyBytes::new(py, &a.to_bytes()).unbind()),
             timestamp: since.map(|d| d.as_secs_f64()),
-            ok,
+            ok: true,
         }
     }
 
     /// An error reply, which has no key.
-    fn error(e: &zenoh::query::ReplyError) -> Self {
+    fn error(py: Python<'_>, e: &zenoh::query::ReplyError) -> Self {
         Message {
             key: String::new(),
-            payload: e.payload().to_bytes().into_owned(),
+            payload: PyBytes::new(py, &e.payload().to_bytes()).unbind(),
             encoding: e.encoding().to_string(),
             attachment: None,
             timestamp: None,
             ok: false,
         }
-    }
-}
-
-#[pymethods]
-impl Message {
-    #[getter]
-    fn payload<'py>(&self, py: Python<'py>) -> Bound<'py, PyBytes> {
-        PyBytes::new(py, &self.payload)
-    }
-
-    #[getter]
-    fn attachment<'py>(&self, py: Python<'py>) -> Option<Bound<'py, PyBytes>> {
-        self.attachment.as_ref().map(|a| PyBytes::new(py, a))
     }
 }
 
@@ -156,10 +154,10 @@ impl Publisher {
         }
         py.detach(|| {
             let mut put = publisher
-                .put(payload.to_vec())
+                .put(outgoing(payload))
                 .encoding(encoding.to_owned());
             if let Some(a) = attachment {
-                put = put.attachment(a.to_vec());
+                put = put.attachment(outgoing(a));
             }
             put.wait().map_err(zerr)
         })
@@ -242,7 +240,7 @@ impl Watch {
             subscriber.handler().clone()
         };
         match wait(py, |t| channel.recv(t), deadline)? {
-            Ok(sample) => Ok(sample.map(|s| Message::of(&s, true))),
+            Ok(sample) => Ok(sample.map(|s| Message::of(py, &s))),
             Err(()) if matches!(channel, Queue::Stream(_, ref lost) if lost.load(Ordering::Acquire)) => {
                 Err(PyOverflowError::new_err(
                     "watch overflowed, open a new watch",
@@ -268,7 +266,7 @@ impl Replies {
         zenoh: &zenoh::Session,
         key: &str,
         parameters: &str,
-        payload: Option<(&[u8], &str)>,
+        payload: Option<(PyBackedBytes, &str)>,
         timeout: Duration,
     ) -> PyResult<Self> {
         let mut get = zenoh
@@ -279,7 +277,7 @@ impl Replies {
             .accept_replies(ReplyKeyExpr::Any)
             .timeout(timeout);
         if let Some((payload, encoding)) = payload {
-            get = get.payload(payload.to_vec()).encoding(encoding.to_owned());
+            get = get.payload(outgoing(payload)).encoding(encoding.to_owned());
         }
         Ok(Replies(get.wait().map_err(zerr)?))
     }
@@ -302,8 +300,8 @@ impl Replies {
                 continue;
             }
             return Ok(match reply.result() {
-                Ok(sample) => Message::of(sample, true),
-                Err(e) => Message::error(e),
+                Ok(sample) => Message::of(py, sample),
+                Err(e) => Message::error(py, e),
             });
         }
     }
@@ -312,15 +310,15 @@ impl Replies {
 pub(crate) fn put(
     zenoh: &zenoh::Session,
     key: &str,
-    payload: &PyBackedBytes,
+    payload: PyBackedBytes,
     encoding: &str,
-    attachment: Option<&PyBackedBytes>,
+    attachment: Option<PyBackedBytes>,
 ) -> PyResult<()> {
     let mut put = zenoh
-        .put(key, payload.to_vec())
+        .put(key, outgoing(payload))
         .encoding(encoding.to_owned());
     if let Some(attachment) = attachment {
-        put = put.attachment(attachment.to_vec());
+        put = put.attachment(outgoing(attachment));
     }
     put.wait().map_err(zerr)
 }

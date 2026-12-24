@@ -12,6 +12,7 @@ name = "_core"
 crate-type = ["cdylib"]
 
 [dependencies]
+bytes = "1.10"
 flume = "0.11"
 pyo3 = { version = "0.30", features = ["abi3-py313"] }
 spirisynq-core = { path = "../spirisynq-core" }
