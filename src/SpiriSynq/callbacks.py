@@ -9,8 +9,8 @@ The handler gets the object and nothing else, and reads the new value from it. A
 several fields can ask which one changed with a `trigger_field` keyword.
 
 Also SpiriSynq's way of running `async def` signal handlers, which psygnal leaves to a program
-(`AsyncHandlers`): started as a task on the loop emitting the signal, or run to the end in an
-event loop of their own on a thread without one.
+(`AsyncHandlers`): started as a task on the loop emitting the signal, or on a background loop when
+the emitting thread has none.
 """
 
 from __future__ import annotations
@@ -106,7 +106,7 @@ class AsyncHandlers(psygnal_async._AsyncBackend):
     def __init__(self):
         super().__init__("spirisynq")
         self._running = threading.Event()
-        self._running.set()  # nothing to start: each handler runs where it's emitted
+        self._running.set()
 
     @property
     def running(self) -> threading.Event:
@@ -122,9 +122,7 @@ class AsyncHandlers(psygnal_async._AsyncBackend):
         """Nothing to run: psygnal's own backends run a loop of their own here."""
 
     def close(self) -> None:
-        """Put the running flag down. psygnal 0.17 asks every backend to close; psygnal 0.15.1
-        never calls this. Nothing is queued here and no task of ours is left: a handler ran on the
-        thread that emitted it."""
+        """Stop accepting work when psygnal closes this backend."""
         self._running.clear()
 
 
@@ -135,15 +133,12 @@ def install_async_handlers() -> None:
 
 
 def start(coroutine: Coroutine) -> None:
-    """Start an async handler: as a task on this thread's running loop, beside what comes next,
-    or, with none running, to the end in an event loop of its own."""
+    """Dispatch on the emitting loop or the background asyncio loop."""
     loop = _running_loop()
     if loop is None:
-        runner = asyncio.new_event_loop()
-        try:
-            runner.run_until_complete(coroutine)
-        finally:
-            runner.close()
+        from SpiriSynq.remote_callables import service_loop
+
+        service_loop().call_soon_threadsafe(start, coroutine)
         return
     task = loop.create_task(coroutine)
     _tasks.add(task)

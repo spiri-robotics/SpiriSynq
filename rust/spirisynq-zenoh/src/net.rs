@@ -1,7 +1,9 @@
 //! Carrying out the engine's commands on zenoh, and turning what zenoh delivers into events.
 
+use crate::Inbox;
 use std::borrow::Cow;
 use std::collections::HashMap;
+use std::sync::Arc;
 use std::time::Duration;
 
 use spirisynq_core::{
@@ -81,11 +83,6 @@ pub(crate) fn report(what: &str, result: zenoh::Result<()>) {
     }
 }
 
-fn send(inbox: &flume::Sender<Input>, input: Input) {
-    // Fails only once the node has stopped, when nothing more is wanted.
-    let _ = inbox.send(input);
-}
-
 /// What to do with an input.
 pub(crate) enum Step {
     Handle(Event),
@@ -115,7 +112,7 @@ pub fn zenoh_qos(qos: Qos) -> (Priority, Reliability, CongestionControl) {
     (PRIORITIES[qos.priority as usize], reliability, congestion)
 }
 
-/// What zenoh delivered, queued by its callbacks for the driver.
+/// What Zenoh delivered, or an instruction to the driver.
 pub(crate) enum Input {
     Sample(EntityId, zenoh::sample::Sample),
     Liveliness(EntityId, zenoh::sample::Sample),
@@ -123,6 +120,7 @@ pub(crate) enum Input {
     Reply(RequestId, Reply),
     Done(RequestId),
     Matching(EntityId, bool),
+    Flush,
     Stop,
 }
 
@@ -138,7 +136,8 @@ struct Pub {
 pub(crate) struct Net {
     zenoh: zenoh::Session,
     zid: ZenohId,
-    inbox: flume::Sender<Input>,
+    pub(crate) inbox: Arc<Inbox>,
+    routes: HashMap<RequestId, flume::Sender<Notice>>,
     notify: flume::Sender<Notice>,
     publishers: HashMap<EntityId, Pub>,
     /// Subscribers, queryables and tokens: kept so they stay declared, dropped to undeclare.
@@ -153,13 +152,14 @@ pub(crate) struct Net {
 impl Net {
     pub(crate) fn new(
         zenoh: zenoh::Session,
-        inbox: flume::Sender<Input>,
+        inbox: Arc<Inbox>,
         notify: flume::Sender<Notice>,
     ) -> Self {
         Net {
             zid: zenoh.zid(),
             zenoh,
             inbox,
+            routes: HashMap::new(),
             notify,
             publishers: HashMap::new(),
             held: HashMap::new(),
@@ -169,13 +169,38 @@ impl Net {
         }
     }
 
-    pub(crate) fn notify(&self, notice: Notice) {
+    pub(crate) fn has_notices(&self) -> bool {
+        !self.notify.is_empty()
+    }
+
+    pub(crate) fn route(&mut self, id: RequestId) -> flume::Receiver<Notice> {
+        let (sender, receiver) = flume::unbounded();
+        self.routes.insert(id, sender);
+        receiver
+    }
+
+    pub(crate) fn notify(&mut self, notice: Notice) {
+        // Keep routing abandoned calls here until their end. A disconnected
+        // receiver discards late replies instead of leaking them into the shared queue.
+        if let Notice::Reply { request, .. } = &notice
+            && let Some(tx) = self.routes.get(request)
+        {
+            let _ = tx.send(notice);
+            return;
+        }
+        if let Notice::RequestEnded { request, .. } = &notice
+            && let Some(tx) = self.routes.remove(request)
+        {
+            let _ = tx.send(notice);
+            return;
+        }
         // Fails only once the node is dropped.
         let _ = self.notify.send(notice);
     }
 
     /// Drop everything declared, and every open query, so its getter learns no more replies come.
     pub(crate) fn clear(&mut self) {
+        self.routes.clear();
         self.publishers.clear();
         self.held.clear();
         self.queries.clear();
@@ -198,7 +223,7 @@ impl Net {
                 let declared = self
                     .zenoh
                     .declare_subscriber(key)
-                    .callback(move |s| send(&inbox, Input::Sample(id, s)))
+                    .callback(move |s| inbox.queue(Input::Sample(id, s)))
                     .wait();
                 self.hold(
                     id,
@@ -210,7 +235,7 @@ impl Net {
                 let declared = self
                     .zenoh
                     .declare_queryable(key)
-                    .callback(move |q| send(&inbox, Input::Query(id, q)))
+                    .callback(move |q| inbox.rpc(Input::Query(id, q), |s| s.is_method(id)))
                     .wait();
                 if let Ok(q) = &declared {
                     self.local.insert(q.id().eid(), id);
@@ -231,7 +256,7 @@ impl Net {
                     .liveliness()
                     .declare_subscriber(key)
                     .history(true)
-                    .callback(move |s| send(&inbox, Input::Liveliness(id, s)))
+                    .callback(move |s| inbox.queue(Input::Liveliness(id, s)))
                     .wait();
                 let declared = declared.map(|s| Box::new(s) as _);
                 self.hold(id, "declaring a liveliness subscriber", declared);
@@ -306,8 +331,8 @@ impl Net {
                 }
                 let done = inbox.clone();
                 let handler = CallbackDrop {
-                    callback: move |reply| send(&inbox, Input::Reply(id, reply)),
-                    drop: move || send(&done, Input::Done(id)),
+                    callback: move |reply| inbox.rpc(Input::Reply(id, reply), |s| s.is_call(id)),
+                    drop: move || done.rpc(Input::Done(id), |s| s.is_call(id)),
                 };
                 report("get", get.with(handler).wait());
             }
@@ -348,7 +373,7 @@ impl Net {
         let inbox = self.inbox.clone();
         let matching = publisher
             .matching_listener()
-            .callback(move |s| send(&inbox, Input::Matching(id, s.matching())))
+            .callback(move |s| inbox.queue(Input::Matching(id, s.matching())))
             .wait();
         self.local.insert(publisher.id().eid(), id);
         self.publishers.insert(
@@ -419,6 +444,7 @@ impl Net {
             }
             Input::Done(request) => Event::RequestDone { request },
             Input::Matching(publisher, matched) => Event::Matching { publisher, matched },
+            Input::Flush => return Step::Skip,
             Input::Stop => return Step::Stop,
         })
     }

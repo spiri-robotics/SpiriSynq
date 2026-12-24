@@ -190,11 +190,13 @@ def test_a_generators_results_come_as_theyre_yielded(network, battery):
     assert answered(b, request) == ([1, 3, 6], "done")
 
 
-def test_a_raw_call_runs_the_after_call(network, battery):
+@pytest.mark.parametrize("direct", [False, True])
+def test_a_raw_call_runs_the_after_call(network, battery, direct):
     a, b = network(2)
     a.create_owner(TOPIC, battery)
     copy = mirror(b, TOPIC, battery)
-    request = b.call_raw(copy, "read", {"path": "logs/today"})
+    request = b.call_raw(copy, "read", {"path": "logs/today"}, direct=direct)
+    assert isinstance(request, _core.RequestId)  # the WASM hook must see the replies first
     call = called(a, "read")
     a.reply(call.query, "all quiet")
     a.finish(call.query)
@@ -241,3 +243,28 @@ def test_wasm_limits_are_set_per_node(battery):
             node.run_wasm(owner, "spin")
     finally:
         node.close()
+
+
+def test_after_call_wakes_native_delivery(network, battery):
+    import threading
+
+    a, b = network(2)
+    a.create_owner(TOPIC, battery)
+    copy = mirror(b, TOPIC, battery)
+    done = threading.Event()
+    values = []
+
+    def ready():
+        while (notice := b.next_notice(0)) is not None:
+            if isinstance(notice, _core.Reply):
+                values.append(notice.value)
+            if isinstance(notice, _core.RequestEnded):
+                done.set()
+
+    b.on_ready(ready)
+    b.call(copy, "set_limit", {"percent": 50})
+    call = called(a, "set_limit")
+    a.reply(call.query, 7)
+    a.finish(call.query)
+    assert done.wait(5)
+    assert values == [14]

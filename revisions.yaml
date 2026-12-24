@@ -208,3 +208,15 @@ revisions:
       Document reusable Zenoh publishers and how a bounded Python watch reports overflow.
     author: Spiri Robotics
     draft: true
+  - revision: "0.28"
+    date: 2026-12-24
+    summary: >-
+      Explain inline Python delivery, limits on synchronous handlers and raw RPC options.
+    author: Spiri Robotics
+    draft: true
+  - revision: "0.29"
+    date: 2026-12-24
+    summary: >-
+      Describe Python callback delivery on the native session driver and direct RPC replies.
+    author: Spiri Robotics
+    draft: true

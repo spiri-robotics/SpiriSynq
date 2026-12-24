@@ -1,0 +1,65 @@
+name: RPC performance
+
+on:
+  pull_request:
+    paths:
+      - "src/**"
+      - "rust/**"
+      - "scripts/bench_*.py"
+      - "pyproject.toml"
+      - "uv.lock"
+      - ".github/workflows/performance.yml"
+  workflow_dispatch:
+    inputs:
+      baseline:
+        description: Git ref for the baseline
+        default: main
+        required: true
+
+permissions:
+  contents: read
+
+jobs:
+  compare:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          path: candidate
+          persist-credentials: false
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ github.event.pull_request.base.sha || inputs.baseline }}
+          path: base
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: "1.99.1"
+      - uses: astral-sh/setup-uv@v10.3.3
+        with:
+          enable-cache: false
+      - name: Build both versions on the same runner
+        run: |
+          for tree in base candidate; do
+            (
+              cd "$tree"
+              export CARGO_TARGET_DIR="$RUNNER_TEMP/rpc-target-$tree"
+              git rev-parse HEAD
+              if [ -f rust/spirisynq-python/Cargo.toml ]; then
+                uv sync --locked --python 3.13 --no-default-groups --no-install-project
+                uvx maturin develop --uv --locked --release
+              else
+                uv sync --locked --python 3.13 --no-default-groups
+              fi
+            )
+          done
+      - name: Compare latency and retain individual measurements
+        run: |
+          candidate/.venv/bin/python candidate/scripts/bench_rpc.py \
+            --base-python base/.venv/bin/python
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: rpc-performance
+          path: rpc-performance.json

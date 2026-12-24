@@ -4,12 +4,13 @@
 //! notices come out of [`Node::next_notice`] as the classes in [`notice`]. The Python package
 //! builds the user API on top. Field values convert as [`value`] says.
 
-#![forbid(unsafe_code)]
+#![deny(unsafe_code)]
 
 mod hooks;
 mod notice;
 mod raw;
 mod value;
+mod watchdog;
 
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -64,6 +65,35 @@ pub struct ObjectId(core::ObjectId);
 #[pyclass(frozen, eq, hash, from_py_object, module = "SpiriSynq._core")]
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
 pub struct RequestId(core::RequestId);
+
+#[derive(IntoPyObject)]
+enum CallHandle {
+    Shared(RequestId),
+    Direct(CallReplies),
+}
+
+/// A synchronous caller's private stream of Reply and RequestEnded notices.
+#[pyclass(frozen, module = "SpiriSynq._core")]
+struct CallReplies(flume::Receiver<core::Notice>);
+
+#[pymethods]
+impl CallReplies {
+    fn recv(&self, py: Python<'_>, timeout: f64) -> PyResult<Option<Py<PyAny>>> {
+        let wait = Duration::try_from_secs_f64(timeout)
+            .map_err(|e| PyValueError::new_err(e.to_string()))?;
+        let result = match self.0.try_recv() {
+            Ok(notice) => Ok(notice),
+            Err(_) => py.detach(|| self.0.recv_timeout(wait)),
+        };
+        match result {
+            Ok(notice) => notice::to_py(py, notice).map(Some),
+            Err(flume::RecvTimeoutError::Timeout) => Ok(None),
+            Err(flume::RecvTimeoutError::Disconnected) => Err(
+                pyo3::exceptions::PyRuntimeError::new_err("the session is closed"),
+            ),
+        }
+    }
+}
 
 /// A payload with its zenoh encoding and optional attachment, for fields and methods with their
 /// own encoding.
@@ -233,7 +263,13 @@ fn json_string(text: &str) -> String {
 
 impl Drop for Node {
     fn drop(&mut self) {
-        drop(self.inner.close());
+        // An implicit close can happen during GC with the GIL held. The
+        // driver needs to reacquire it once to release its Python thread state.
+        if let Some(node) = self.inner.close()
+            && node.has_driver_callback()
+        {
+            std::thread::spawn(move || drop(node));
+        }
     }
 }
 
@@ -515,7 +551,7 @@ impl Node {
 
     /// Call a remote method. Replies come as `Reply` notices, then a `RequestEnded`. A WASM
     /// `before_call` makes the call; with a WASM `after_call`, the replies are what it yields.
-    #[pyo3(signature = (object, method, args=None, *, raw_replies=false, parameters=String::new(), timeout_ms=None))]
+    #[pyo3(signature = (object, method, args=None, *, raw_replies=false, parameters=String::new(), timeout_ms=None, direct=false))]
     #[allow(clippy::too_many_arguments)]
     fn call(
         &self,
@@ -526,7 +562,8 @@ impl Node {
         raw_replies: bool,
         parameters: String,
         timeout_ms: Option<u64>,
-    ) -> PyResult<RequestId> {
+        direct: bool,
+    ) -> PyResult<CallHandle> {
         let mut pairs = Vec::new();
         for (k, v) in args.into_iter().flatten() {
             pairs.push((k.extract()?, from_py(&v)?));
@@ -541,18 +578,18 @@ impl Node {
             Some(mut job) => {
                 let output = py.detach(|| self.inner.run(|host| job.run(host)));
                 self.inner
-                    .calling(object.0, method, |s| s.finish_call(job, output))
+                    .calling(object.0, method, direct, |s| s.finish_call(job, output))
             }
-            None => self.inner.calling(object.0, method, |s| {
+            None => self.inner.calling(object.0, method, direct, |s| {
                 s.call(object.0, method, pairs, options)
             }),
         };
-        Ok(RequestId(request?))
+        Ok(request?)
     }
 
     /// Call a remote method with a payload in its own encoding. `key_args` fill the method's
     /// key. A WASM `before_call` doesn't run; a WASM `after_call` does, as for `call`.
-    #[pyo3(signature = (object, method, key_args=None, payload=None, *, raw_replies=false, parameters=String::new(), timeout_ms=None))]
+    #[pyo3(signature = (object, method, key_args=None, payload=None, *, raw_replies=false, parameters=String::new(), timeout_ms=None, direct=false))]
     #[allow(clippy::too_many_arguments)]
     fn call_raw(
         &self,
@@ -564,7 +601,8 @@ impl Node {
         raw_replies: bool,
         parameters: String,
         timeout_ms: Option<u64>,
-    ) -> PyResult<RequestId> {
+        direct: bool,
+    ) -> PyResult<CallHandle> {
         let key_args = string_pairs(key_args)?;
         let key_args: Vec<(&str, &str)> = key_args
             .iter()
@@ -577,14 +615,14 @@ impl Node {
             timeout_ms,
         };
         let call = |s: &mut Session| s.call_raw(object.0, method, &key_args, payload, options);
-        let request = py.detach(|| self.inner.calling(object.0, method, call));
-        Ok(RequestId(request?))
+        let request = py.detach(|| self.inner.calling(object.0, method, direct, call));
+        Ok(request?)
     }
 
     /// Answer an incoming call with one value.
-    fn reply(&self, query: u64, value: &Bound<'_, PyAny>) -> PyResult<()> {
+    fn reply(&self, py: Python<'_>, query: u64, value: &Bound<'_, PyAny>) -> PyResult<()> {
         let value = from_py(value)?;
-        self.with(|s| s.reply(QueryId(query), &value))
+        py.detach(|| self.with(|s| s.reply(QueryId(query), &value)))
     }
 
     /// Answer an incoming call with one value in its own encoding.
@@ -618,6 +656,29 @@ impl Node {
         self.with(|s| s.fetch_schema(topic)).map(RequestId)
     }
 
+    /// Wake a session when its notices are readable. Called outside the engine lock.
+    fn on_ready(&self, callback: Py<PyAny>) -> PyResult<()> {
+        let node = lock(&self.inner.node);
+        let node = node.as_ref().ok_or(Refused::Closed)?;
+        if !node.on_ready(move |driver| {
+            // Keep the same Python thread state across callbacks. Waiting for
+            // network work and running the engine never hold the GIL.
+            Python::try_attach(|py| {
+                loop {
+                    if let Err(error) = callback.call0(py) {
+                        error.write_unraisable(py, None);
+                    }
+                    if !py.detach(|| driver.advance()) {
+                        break;
+                    }
+                }
+            });
+        }) {
+            return Err(PyValueError::new_err("ready callback already registered"));
+        }
+        Ok(())
+    }
+
     /// The next notice, or `None` if none came within `timeout` seconds or the node is closed.
     /// Waits for ever without a timeout. Doesn't hold the GIL while it waits, or while a WASM
     /// `after_receive` decodes a field's sample.
@@ -628,18 +689,44 @@ impl Node {
         let slice = Duration::from_millis(100);
         loop {
             let wait = deadline.map_or(slice, |d| slice.min(d - d.min(Instant::now())));
-            let got = py.detach(|| {
-                flume::Selector::new()
-                    .recv(&self.made, Result::ok)
-                    .recv(&self.notices, Result::ok)
-                    .wait_timeout(wait)
-            });
+            let got = if let Ok(notice) = self.made.try_recv().or_else(|_| self.notices.try_recv())
+            {
+                Ok(Some(notice))
+            } else if wait.is_zero() {
+                return Ok(None);
+            } else {
+                // Release the node lock before either wait so close can interrupt it.
+                let progress = lock(&self.inner.node).as_ref().map(|node| node.progress());
+                match progress {
+                    None => Ok(None),
+                    Some(Some(driver)) => {
+                        py.detach(|| driver.wait(wait));
+                        py.check_signals()?;
+                        if deadline.is_some_and(|d| Instant::now() >= d) {
+                            return Ok(None);
+                        }
+                        continue;
+                    }
+                    Some(None) => py.detach(|| {
+                        flume::Selector::new()
+                            .recv(&self.made, Result::ok)
+                            .recv(&self.notices, Result::ok)
+                            .wait_timeout(wait)
+                    }),
+                }
+            };
             match got {
                 Ok(Some(notice)) => {
                     if let Some(notice) = self.inner.feed(notice) {
-                        let notice = py.detach(|| self.inner.receive(notice));
+                        let notice = if matches!(notice, core::Notice::Incoming { .. }) {
+                            py.detach(|| self.inner.receive(notice))
+                        } else {
+                            notice
+                        };
                         return notice::to_py(py, notice).map(Some);
                     }
+                    // A WASM hook consumed this notice. Keep draining ready data.
+                    continue;
                 }
                 Ok(None) => return Ok(None),
                 Err(flume::select::SelectError::Timeout) => py.check_signals()?,
@@ -653,7 +740,11 @@ impl Node {
     /// Close every object and the zenoh session. Does nothing if already closed.
     fn close(&self, py: Python<'_>) {
         let node = self.inner.close();
-        py.detach(|| drop(node));
+        if node.as_ref().is_some_and(|n| n.on_driver()) {
+            std::thread::spawn(move || drop(node));
+        } else {
+            py.detach(|| drop(node));
+        }
     }
 }
 
@@ -707,7 +798,7 @@ fn generate_schemas(
 mod _core {
     #[pymodule_export]
     use super::{
-        FieldOptions, Node, ObjectId, RequestId, Sample, Schema, SynqError, Tagged,
+        CallReplies, FieldOptions, Node, ObjectId, RequestId, Sample, Schema, SynqError, Tagged,
         generate_schemas, yaml_dump, yaml_load,
     };
     #[pymodule_export]
@@ -717,4 +808,6 @@ mod _core {
     };
     #[pymodule_export]
     use crate::raw::{Message, Publisher, Replies, Watch, scout};
+    #[pymodule_export]
+    use crate::watchdog::HandlerWatchdog;
 }

@@ -5,8 +5,8 @@ import contextvars
 import struct
 import subprocess
 import sys
-import time
 from collections.abc import AsyncIterator, Iterator
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
 
 import pytest
@@ -67,8 +67,8 @@ class Battery(SyncableObject):
         raise PermissionError("not you")
 
     @remote_method(timeout=0.3)
-    def sleepy(self) -> int:
-        time.sleep(1.0)
+    async def sleepy(self) -> int:
+        await asyncio.sleep(1.0)
         return 1
 
     @remote_method(key="read/data/{path:**}")
@@ -193,6 +193,27 @@ def test_a_call_runs_on_the_owner(pair):
     assert mirror.set_limit(percent=80) == 80
 
 
+def test_sync_replies_skip_the_shared_notice_queue(pair, other, monkeypatch):
+    _, mirror = pair
+    posted = []
+    post = other._post_reply
+
+    def record(notice):
+        posted.append(notice)
+        post(notice)
+
+    monkeypatch.setattr(other, "_post_reply", record)
+    with ThreadPoolExecutor(8) as pool:
+        assert list(pool.map(mirror.slow_double, range(32))) == list(range(0, 64, 2))
+    stream = mirror.count_down(20)
+    assert next(stream) == 20
+    stream.close()
+    assert mirror.ping() == "pong"
+    assert not posted
+    assert asyncio.run(mirror.ping.as_async()) == "pong"
+    assert [type(n) for n in posted] == [_core.Reply, _core.RequestEnded]
+
+
 def test_generators_stream_their_values(pair):
     _, mirror = pair
     assert list(mirror.count_down(start=2)) == [2, 1, 0]
@@ -304,7 +325,7 @@ def test_raw_methods(pair):
     with pytest.raises(TypeError, match="raw remote method"):
         battery.snapshot.as_async()
     with pytest.raises(TypeError, match="async generator"):
-        remote_method_raw(lambda self, q: None)
+        remote_method_raw(generator=True)(lambda self, q: None)
 
 
 def test_a_mirror_without_the_hooks_gets_payloads(pair, open_session):
@@ -447,3 +468,52 @@ assert _run_call(asyncio.to_thread(int, "42")) == 42
     )
     assert "Exception ignored" not in process.stderr, process.stderr
     assert "PythonFinalizationError" not in process.stderr, process.stderr
+
+
+def test_sync_raw_and_hooks(other, monkeypatch):
+    @dataclass
+    class Sink(SyncableObject):
+        synq_type_id = "392d6d35-4321-440c-9c76-5be4b491c7b9:1"
+
+        @remote_method_raw(key="put/{route}")
+        def put(self, query: Query, route: str) -> Reply:
+            assert query.attachment == b"offset"
+            return Reply.encode(route + query.payload.decode())
+
+        @put.before_call
+        def put(self, call: Call, route: str, block: bytes) -> None:
+            call.send_sync(block, attachment=b"offset")
+
+        @remote_method_raw(generator=True)
+        def blocks(self, query: Query) -> Iterator[Reply]:
+            yield Reply(b"abc")
+            yield Reply(b"de")
+
+        @blocks.after_call
+        async def blocks(self, replies) -> AsyncIterator[int]:
+            async for reply in replies:
+                yield len(reply.payload)
+
+        @remote_method
+        def size(self, count: int) -> int:
+            async def answer():
+                return count
+
+            return answer()
+
+        @size.before_call
+        def size(self, call: Call, block: bytes) -> None:
+            call.send_args_sync({"count": len(block)})
+
+    sink = Sink("sink", synq_authoritive=True)
+    mirror = Sink.from_topic("host/sink", session=other)
+
+    def unexpected(*args):
+        raise AssertionError("synchronous calls must not enter asyncio")
+
+    monkeypatch.setattr(remote_callables, "_run_call", unexpected)
+    assert mirror.put("log", b"hello") == "loghello"
+    assert mirror.size(b"hello") == 5
+    assert list(mirror.blocks()) == [3, 2]
+    assert asyncio.run(mirror.put.as_async("a", b"b")) == "ab"
+    sink.close()

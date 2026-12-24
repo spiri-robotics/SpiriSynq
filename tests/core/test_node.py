@@ -54,11 +54,23 @@ def test_a_mirrors_write_reaches_the_other_mirrors_directly(network, battery):
     owner = a.create_owner(TOPIC, battery)
     copy = mirror(b, TOPIC, battery)
     other = mirror(c, TOPIC, battery)
+    # Rehydration establishes the owner link. The two mirrors may still be
+    # discovering each other's subscriptions. Probe that route before the test write.
+    probe = 0.0
+
+    def connected():
+        nonlocal probe
+        probe -= 1.0
+        b.set_field(copy, "voltage", probe)
+        notice = c.next_notice(0.05)
+        return isinstance(notice, _core.Incoming) and notice.path == "voltage"
+
+    wait_until(connected)
     b.set_field(copy, "voltage", 11.0)
-    got = incoming(c, "voltage")
+    got = wait_for(c, _core.Incoming, lambda n: n.path == "voltage" and n.data == 11.0)
     # The other mirror takes the peer's write as it is: the owner isn't a referee for writes.
     assert (got.object, got.data, got.origin) == (other, 11.0, "write")
-    got = incoming(a, "voltage")
+    got = wait_for(a, _core.Incoming, lambda n: n.path == "voltage" and n.data == 11.0)
     assert (got.object, got.data, got.origin) == (owner, 11.0, "write")
     # The owner applies it to its own copy without putting it out again.
     assert a.set_field_local(owner, "voltage", 11.0)
@@ -198,6 +210,37 @@ def test_a_call_gets_every_reply_then_ends(network, battery):
     a.reply(call.query, 41)
     a.finish(call.query)
     assert collect(b, request) == ([40, 41], [], "done")
+
+
+def test_private_receivers_keep_calls_separate_and_close_with_the_node(network, battery):
+    a, _, b, copy = call_pair(network, battery)
+    first = b.call(copy, "set_limit", direct=True)
+    one = wait_for(a, _core.Call)
+    second = b.call_raw(copy, "set_limit", direct=True)
+    two = wait_for(a, _core.Call)
+    shared = b.call(copy, "set_limit")
+    three = wait_for(a, _core.Call)
+    with pytest.raises(ValueError):
+        first.recv(-1)
+    assert first.recv(0) is None
+    a.reply(two.query, 22)
+    a.reply_error(three.query, "ValueError", "bad")
+    a.reply(one.query, 11)
+    a.finish(two.query)
+    assert collect(b, shared) == ([], [("ValueError", "bad")], "failed")
+    assert second.recv(5).value == 22
+    assert second.recv(5).end == "done"
+    assert first.recv(5).value == 11
+    b.close()
+    with pytest.raises(RuntimeError, match="closed"):
+        first.recv(5)
+
+
+def test_invalid_method_payload_is_answered(network, battery):
+    _, _, b, copy = call_pair(network, battery)
+    request = b.call_raw(copy, "set_limit", payload=_core.Sample(b"[", "application/yaml"))
+    values, errors, end = collect(b, request)
+    assert (values, [kind for kind, _ in errors], end) == ([], ["ValueError"], "failed")
 
 
 def test_an_error_reply_ends_the_call(network, battery):
@@ -368,3 +411,95 @@ def test_a_node_listens_where_its_told():
     # such a host.
     with pytest.raises(_core.SynqError, match="lookup address"):
         _core.Node(json.dumps(quiet), listen=['tcp/a"b\\c\nd:1'])
+
+
+def test_native_delivery_can_wait_and_close(network, battery):
+    import threading
+
+    a, b = network(2)
+    finished = threading.Event()
+    received = []
+
+    def ready():
+        while (notice := a.next_notice(0)) is not None:
+            if isinstance(notice, _core.Incoming):
+                received.append(notice.data)
+                if len(received) == 1:
+                    notice = a.next_notice(2)
+                    received.append(notice.data)
+                    received.append(a.next_notice(0.01))
+                    a.close()
+                    finished.set()
+                    return
+
+    a.on_ready(ready)
+    with pytest.raises(ValueError, match="already registered"):
+        a.on_ready(ready)
+    a.create_owner(TOPIC, battery)
+    copy = mirror(b, TOPIC, battery)
+    b.set_field(copy, "voltage", 11.0)
+    wait_until(lambda: received)
+    b.set_field(copy, "voltage", 12.0)
+    assert finished.wait(5)
+    assert received == [11.0, 12.0, None]
+
+
+def test_closing_interrupts_a_native_wait(network, battery):
+    import threading
+
+    a, b = network(2)
+    waiting = threading.Event()
+    ended = []
+
+    def ready():
+        while (notice := a.next_notice(0)) is not None:
+            if isinstance(notice, _core.Incoming):
+                waiting.set()
+                ended.append(a.next_notice())
+                return
+
+    a.on_ready(ready)
+    a.create_owner(TOPIC, battery)
+    copy = mirror(b, TOPIC, battery)
+    b.set_field(copy, "voltage", 11.0)
+    assert waiting.wait(5)
+    a.close()
+    assert ended == [None]
+
+
+def test_failed_native_callback_is_reported(network, battery, monkeypatch):
+    import sys
+
+    errors = []
+    monkeypatch.setattr(sys, "unraisablehook", lambda e: errors.append(e.exc_value))
+    a, b = network(2)
+
+    owner = a.create_owner(TOPIC, battery)
+    copy = mirror(b, TOPIC, battery)
+
+    def ready():
+        # Reenter the engine while the incoming notice is still unread.
+        a.field(owner, "voltage")
+        while (notice := a.next_notice(0)) is not None:
+            if isinstance(notice, _core.Incoming):
+                raise ValueError("callback failed")
+
+    a.on_ready(ready)
+    b.set_field(copy, "voltage", 11.0)
+    wait_until(lambda: errors)
+    assert str(errors[0]) == "callback failed"
+
+
+def test_implicit_close_releases_an_attached_driver(network, battery):
+    import threading
+
+    (peer,) = network(1)
+    owner = _core.Node(config(peer.locators()[0]))
+    owner.create_owner(TOPIC, battery)
+    copy = mirror(peer, TOPIC, battery)
+    ready = threading.Event()
+    owner.on_ready(ready.set)
+    peer.set_field(copy, "voltage", 11.0)
+    assert ready.wait(5)
+    del owner
+    wait_until(lambda: not peer.peers())

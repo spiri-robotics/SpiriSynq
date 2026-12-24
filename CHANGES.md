@@ -4,6 +4,15 @@
 
 ### Features
 
+- Python checks synchronous RPC and incoming callback steps on return after 100 ms.
+  At 200 ms it requests a `TimeoutError` in the handler thread by default. Injection can
+  interrupt cleanup and can be delayed by blocking I/O. Set `handler_policy="return-only"`
+  for no interruption or `"abort"` to terminate the process. Configure `handler_timeout`
+  and `handler_cutoff` in seconds per session.
+- Python sessions deliver synchronous methods and changes inline. The `executor=` option
+  has been removed. Async methods and signals use asyncio. Raw methods can return a single
+  `Reply` or yield replies synchronously, and send hooks can use `send_sync` and `send_args_sync`.
+
 - Python's `node.publisher` reuses a Zenoh publisher with configurable priority, reliability
   and congestion control. `node.watch(key, capacity=n)` reports overflow after the last
   queued sample, keeping a slow stream reader from stalling Zenoh.
@@ -22,14 +31,38 @@
 
 ### Improvements
 
-- Python remote calls reuse method signatures and resolved annotations. When an object has
-  no earlier changes waiting, its call can go straight to the executor. Async callers now
+- The Rust session driver now delivers Python changes and calls without a
+  separate Python pump thread. Blocking callers can receive replies directly.
+  Nested calls can use the same TCP connection while the handler waits.
+  The driver reuses its Python thread state across callbacks and releases the
+  GIL between deliveries.
+
+- Python remote calls reuse method signatures and resolved annotations. Async callers now
   wake on replies without borrowing a thread for each item. Blocking calls with only a
   send hook wait directly for their replies.
 - Python raw calls and replies pass immutable bytes to Zenoh without staging them in Rust
   vectors and release the GIL while sending. Watches and gets build Python bytes once per
-  message. Raw handlers decode one query per call and reuse idle event loops on each thread.
+  message. Raw handlers decode one query per call.
   `scripts/bench_raw.py` measures RPC latency and transfer rates over loopback TCP.
+
+### Tests
+
+- `make perf` measures RPC latency across two processes on TCP loopback.
+  Pull requests compare release builds against the base on the same runner,
+  report median and p95 changes, and retain the individual samples.
+  The report shows the change between the displayed medians alongside the
+  median of the paired changes used to flag regressions.
+  Use `PERF_ARGS="--stream-gap-us 8"` to add a separate Python-paced stream on
+  both builds. The original stream always runs without pauses.
+  `PERF_ARGS="--trace-stream trace.json"` runs fresh peers after timing to
+  locate stalls before, between or after the 64 replies. Each trace pairs
+  owner and caller timestamps in nanoseconds from the same monotonic clock.
+- Python coverage uses the interpreter monitor to include Rust-created threads.
+  Tests exercise nested RPCs over one connection and shutdown during a callback.
+- The three-peer write test waits for the direct subscription between mirrors.
+  The refused-link test connects its signal before the initial state arrives.
+- The zsh completion failure report can reuse its test directory so the original
+  assertion remains visible.
 
 ## 1.0.0rc2
 

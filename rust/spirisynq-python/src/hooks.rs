@@ -49,17 +49,20 @@ pub(crate) struct Inner {
     /// The calls whose replies go to an `after_call`, by request.
     pending: Mutex<HashMap<RequestId, flume::Sender<Feed>>>,
     /// Notices the hooks make: what an `after_call` yields, and its call's end.
-    pub made: flume::Sender<Notice>,
+    made: Made,
 }
 
 impl Inner {
     pub fn new(node: spirisynq_zenoh::Node, limits: Limits, made: flume::Sender<Notice>) -> Self {
         Inner {
-            node: Mutex::new(Some(node)),
             limits,
             hosts: Mutex::new(Vec::new()),
             pending: Mutex::new(HashMap::new()),
-            made,
+            made: Made {
+                sender: made,
+                wake: Arc::new(node.waker()),
+            },
+            node: Mutex::new(Some(node)),
         }
     }
 
@@ -93,29 +96,39 @@ impl Inner {
         self: &Arc<Self>,
         object: core::ObjectId,
         method: &str,
+        direct: bool,
         call: impl FnOnce(&mut Session) -> Result<RequestId, core::Error>,
-    ) -> Result<RequestId, Refused> {
-        self.with(|s| {
-            let request = call(s)?;
-            let generator = s
-                .schema(object)?
-                .method(method)
-                .is_some_and(|m| m.generator);
-            let (feed, fed) = flume::unbounded();
-            let end = Arc::new(Mutex::new(RequestEnd::Done));
-            let replies = Fed {
-                request,
-                fed,
-                made: self.made.clone(),
-                end: end.clone(),
-            };
-            if let Some(job) = s.after_call_job(object, method, Box::new(replies))? {
-                // Before the call goes out, when this returns, so no reply can miss it.
-                lock(&self.pending).insert(request, feed);
-                let inner = self.clone();
-                std::thread::spawn(move || inner.after_call(request, job, generator, &end));
-            }
-            Ok(request)
+    ) -> Result<crate::CallHandle, Refused> {
+        let node = lock(&self.node);
+        let node = node.as_ref().ok_or(Refused::Closed)?;
+        let (request, receiver) = node
+            .call(|s| {
+                let request = call(s)?;
+                let generator = s
+                    .schema(object)?
+                    .method(method)
+                    .is_some_and(|m| m.generator);
+                let (feed, fed) = flume::unbounded();
+                let end = Arc::new(Mutex::new(RequestEnd::Done));
+                let replies = Fed {
+                    request,
+                    fed,
+                    made: self.made.clone(),
+                    end: end.clone(),
+                };
+                if let Some(job) = s.after_call_job(object, method, Box::new(replies))? {
+                    // Before the call goes out, when this returns, so no reply can miss it.
+                    lock(&self.pending).insert(request, feed);
+                    let inner = self.clone();
+                    std::thread::spawn(move || inner.after_call(request, job, generator, &end));
+                    return Ok((request, false));
+                }
+                Ok((request, direct))
+            })
+            .map_err(Refused::Engine)?;
+        Ok(match receiver {
+            Some(rx) => crate::CallHandle::Direct(crate::CallReplies(rx)),
+            None => crate::CallHandle::Shared(crate::RequestId(request)),
         })
     }
 
@@ -137,9 +150,9 @@ impl Inner {
             }
         };
         if let Some(result) = result {
-            let _ = self.made.send(Notice::Reply { request, result });
+            self.made.send(Notice::Reply { request, result });
         }
-        let _ = self.made.send(Notice::RequestEnded { request, end });
+        self.made.send(Notice::RequestEnded { request, end });
     }
 
     /// Give a call's reply or end to its `after_call`, if it has one; else hand it back.
@@ -219,7 +232,7 @@ enum Feed {
 struct Fed {
     request: RequestId,
     fed: flume::Receiver<Feed>,
-    made: flume::Sender<Notice>,
+    made: Made,
     /// How the call ended, once it has.
     end: Arc<Mutex<RequestEnd>>,
 }
@@ -237,9 +250,22 @@ impl Replies for Fed {
 
     fn give(&mut self, value: Value) {
         let request = self.request;
-        let _ = self.made.send(Notice::Reply {
+        self.made.send(Notice::Reply {
             request,
             result: Ok(Data::Value(value)),
         });
+    }
+}
+
+#[derive(Clone)]
+struct Made {
+    sender: flume::Sender<Notice>,
+    wake: Arc<dyn Fn() + Send + Sync>,
+}
+
+impl Made {
+    fn send(&self, notice: Notice) {
+        let _ = self.sender.send(notice);
+        (self.wake)();
     }
 }

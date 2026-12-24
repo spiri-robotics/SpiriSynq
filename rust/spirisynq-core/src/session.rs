@@ -337,6 +337,24 @@ impl Session {
         &self.zid
     }
 
+    /// A method query normally only hands a call to the binding. Built-in queries
+    /// can do substantial work and send replies immediately.
+    pub fn is_method(&self, id: EntityId) -> bool {
+        matches!(self.routes.get(&id), Some((_, Route::Method(_))))
+    }
+
+    /// Whether this get is an RPC, as opposed to state transfer or discovery.
+    pub fn is_call(&self, id: RequestId) -> bool {
+        self.requests
+            .get(&id)
+            .is_some_and(|r| matches!(r.kind, RequestKind::Call { .. }))
+    }
+
+    /// A callback that cannot do transport I/O must arrange for commands to be drained.
+    pub fn has_commands(&self) -> bool {
+        !self.commands.is_empty()
+    }
+
     /// The next thing for the transport to do.
     pub fn poll_command(&mut self) -> Option<Command> {
         self.commands.pop_front()

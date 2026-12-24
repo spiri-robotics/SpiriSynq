@@ -75,10 +75,13 @@ def format_parameters(parameters: str | dict[str, str] | None) -> str:
     return ";".join(f"{k}={v}" for k, v in parameters.items())
 
 
+_END = object()
+
+
 class Reply:
     """One reply to a call: its `payload` (bytes), `encoding` and `attachment`.
 
-    A raw remote method yields them; an `after_call` reads them. `Reply.encode(value)` and
+    A raw method returns or yields replies. An `after_call` reads them. `Reply.encode(value)` and
     `reply.decode()` write and read a value the usual way.
     """
 
@@ -120,9 +123,16 @@ class Reply:
 class Call:
     """What a `before_call` sends the call with, exactly once."""
 
-    def __init__(self, bound: BoundRemoteMethod, key_args: dict[str, str], raw_replies: bool):
+    def __init__(
+        self,
+        bound: BoundRemoteMethod,
+        key_args: dict[str, str],
+        raw_replies: bool,
+        direct: bool = False,
+    ):
         self._bound = bound
         self._key_args = key_args
+        self._direct = direct
         self._raw_replies = raw_replies
         self.request = None
 
@@ -131,11 +141,24 @@ class Call:
             raise RuntimeError("a before_call sends its call once")
 
     async def send_args(self, args: dict[str, Any]) -> None:
+        self.send_args_sync(args)
+
+    def send_args_sync(self, args: dict[str, Any]) -> None:
         """Send the call with these arguments, by name, encoded the usual way."""
         self._once()
-        self.request = self._bound._send(args, raw_replies=self._raw_replies)
+        self.request = self._bound._send(args, raw_replies=self._raw_replies, direct=self._direct)
 
     async def send(
+        self,
+        payload: bytes = b"",
+        *,
+        parameters: str | dict[str, str] | None = None,
+        encoding: str = BYTES,
+        attachment: bytes | None = None,
+    ) -> None:
+        self.send_sync(payload, parameters=parameters, encoding=encoding, attachment=attachment)
+
+    def send_sync(
         self,
         payload: bytes = b"",
         *,
@@ -147,7 +170,7 @@ class Call:
         self._once()
         sample = _core.Sample(bytes(payload), encoding, attachment)
         self.request = self._bound._send_raw(
-            self._key_args, sample, format_parameters(parameters), self._raw_replies
+            self._key_args, sample, format_parameters(parameters), self._raw_replies, self._direct
         )
 
 
@@ -190,8 +213,13 @@ class RemoteMethod:
         self.before_call_func: Callable | None = None
         self.after_call_func: Callable | None = None
         if raw:
-            if not inspect.isasyncgenfunction(func):
-                raise TypeError(f"{func.__qualname__}: a raw remote method is an async generator")
+            if inspect.iscoroutinefunction(func) or (
+                generator
+                and not (inspect.isgeneratorfunction(func) or inspect.isasyncgenfunction(func))
+            ):
+                raise TypeError(
+                    f"{func.__qualname__}: return a Reply or use a generator or async generator"
+                )
             self.is_generator = bool(generator)
         else:
             self.is_generator = inspect.isgeneratorfunction(func) or inspect.isasyncgenfunction(
@@ -203,6 +231,7 @@ class RemoteMethod:
     def before_call(self, func: Callable) -> RemoteMethod:
         """Run `func(self, call, *args)` on the caller to send the call."""
         self.__dict__.pop("_signature", None)
+        self.__dict__.pop("_positional", None)
         self.before_call_func = func
         return self
 
@@ -254,6 +283,13 @@ class RemoteMethod:
         return sig.replace(parameters=[p for p in params if p.name not in omit])
 
     @functools.cached_property
+    def _positional(self):
+        params = self._signature.parameters
+        if all(p.kind in (p.POSITIONAL_ONLY, p.POSITIONAL_OR_KEYWORD) for p in params.values()):
+            return tuple(params)
+        return None
+
+    @functools.cached_property
     def _owner_parameters(self):
         params = list(inspect.signature(self.func).parameters)[2 if self.raw else 1 :]
         hints = hints_of(self.func)
@@ -276,24 +312,34 @@ class RemoteMethod:
     # --- on the owner -------------------------------------------------------------------------
 
     def serve(self, obj: SyncableObject, call: _core.Call) -> None:
-        """Answer one incoming call. Runs on a worker thread."""
-        node = obj.synq_session.node
+        """Answer one incoming call. Runs inline during delivery."""
+        session = obj.synq_session
+        node = session.node
+        run = session._watchdog.run
+        label = f"{obj.synq_absolute_path}: {self.name}"
         try:
-            if self.raw:
-                _run_call(self.aserve(obj, call))
-                return
-            kwargs = self._owner_args(call)
-            if self.is_generator:
-                for value in _iterate(self.func(obj, **kwargs)):
-                    node.reply(call.query, to_value(value))
+            query = _query(call) if self.raw else None
+            kwargs = self._owner_args(call, query)
+            args = (obj, query) if self.raw else (obj,)
+            if inspect.isgeneratorfunction(self.func):
+                # Each next() gets its own budget, including the final return.
+                with contextlib.closing(self.func(*args, **kwargs)) as values:
+                    while (value := run(label, next, values, _END)) is not _END:
+                        self._reply(node, call, value)
             else:
-                result = self.func(obj, **kwargs)
+                result = run(label, self.func, *args, **kwargs)
                 if inspect.isawaitable(result):
-                    result = asyncio.run(_awaited(result))
-                node.reply(call.query, to_value(result))
+                    result = run(label, run_sync, _awaited(result))
+                self._reply(node, call, result)
             node.finish(call.query)
         except Exception as e:
             _reply_error(node, call, e)
+
+    def _reply(self, node, call, value):
+        if self.raw:
+            _reply_raw(node, call, value)
+        else:
+            node.reply(call.query, to_value(value))
 
     async def aserve(self, obj: SyncableObject, call: _core.Call) -> None:
         """Answer one incoming call to an `async def` method, on the session's loop."""
@@ -351,7 +397,7 @@ class RemoteMethod:
 
 def _reply_raw(node, call: _core.Call, reply) -> None:
     if not isinstance(reply, Reply):
-        raise TypeError(f"a raw remote method yields Replies, not {reply!r}")
+        raise TypeError(f"a raw remote method returns or yields Replies, not {reply!r}")
     node.reply_raw(call.query, reply._sample())
 
 
@@ -419,38 +465,39 @@ def _run_call(coroutine):
 
 
 def _iterate(values) -> Iterator:
-    """A generator's values, or an async generator's, in a plain loop."""
-    if inspect.isasyncgen(values):
-        # A caller can suspend this iterator between replies, so it needs its own loop.
-        loop = asyncio.new_event_loop()
-        try:
-            while True:
-                try:
-                    yield loop.run_until_complete(values.__anext__())
-                except StopAsyncIteration:
-                    return
-        finally:
-            loop.run_until_complete(values.aclose())
-            loop.close()
-    else:
-        yield from values
+    """A caller can suspend this iterator between replies, so it needs its own loop."""
+    loop = asyncio.new_event_loop()
+    try:
+        while True:
+            try:
+                yield loop.run_until_complete(values.__anext__())
+            except StopAsyncIteration:
+                return
+    finally:
+        loop.run_until_complete(values.aclose())
+        loop.close()
 
 
 # --- the hook loop ----------------------------------------------------------------------------
 
-_loop: asyncio.AbstractEventLoop | None = None
-_loop_lock = threading.Lock()
+
+class _BackgroundLoop:
+    def __init__(self, name: str):
+        self.name = name
+        self.lock = threading.Lock()
+        self.loop = None
+
+    def __call__(self) -> asyncio.AbstractEventLoop:
+        with self.lock:
+            if self.loop is None:
+                self.loop = asyncio.new_event_loop()
+                threading.Thread(target=self.loop.run_forever, name=self.name, daemon=True).start()
+            return self.loop
 
 
-def hook_loop() -> asyncio.AbstractEventLoop:
-    """An event loop on a thread of its own, for the async hooks of blocking calls made on a
-    thread already running an event loop."""
-    global _loop
-    with _loop_lock:
-        if _loop is None:
-            _loop = asyncio.new_event_loop()
-            threading.Thread(target=_loop.run_forever, name="SpiriSynq hooks", daemon=True).start()
-        return _loop
+# Blocking callers may be waiting for an async owner in this process.
+hook_loop = _BackgroundLoop("SpiriSynq hooks")
+service_loop = _BackgroundLoop("SpiriSynq async")
 
 
 def run_sync(coroutine):
@@ -497,17 +544,19 @@ class BoundRemoteMethod:
         m, obj = self._method, self._obj
         if obj.synq_authoritive:
             return m.run_local(obj, args, kwargs)
-        before = self._python_hook("before_call_func")
+        # A nested call during delivery must keep serving incoming work while it waits.
+        direct = threading.get_ident() != obj.synq_session._delivery_ident
         after = self._python_hook("after_call_func")
-        if before is None and after is None:
-            request = self._send(self._bind(args, kwargs), raw_replies=True)
+        if m.before_call_func is None and after is None:
+            request = self._send(self._bind(args, kwargs), raw_replies=True, direct=direct)
+            results = self._plain(request)
+        elif after is None:
+            request = self._start(args, kwargs, direct=direct)
+            if inspect.isawaitable(request):
+                request = _run_call(request) if _running_loop() is None else run_sync(request)
             results = self._plain(request)
         elif not m.is_generator and _running_loop() is None:
-            if after is not None:
-                return _run_call(_aone(self._aresults(args, kwargs)))
-            # Only the send needs an async hook. Wait on this thread for the reply.
-            request = _run_call(self._start(args, kwargs))
-            results = self._plain(request)
+            return _run_call(_aone(self._aresults(args, kwargs)))
         else:
             results = iterate_sync(self._aresults(args, kwargs))
         if m.is_generator:
@@ -540,7 +589,7 @@ class BoundRemoteMethod:
         timeout = self._method.timeout or self._obj.synq_session.call_timeout
         return None if timeout is None else int(timeout * 1000)
 
-    def _send(self, args: dict[str, Any], *, raw_replies: bool):
+    def _send(self, args: dict[str, Any], *, raw_replies: bool, direct: bool):
         node, obj = self._obj.synq_session.node, self._obj
         values = {k: to_value(v) for k, v in args.items()}
         return node.call(
@@ -548,10 +597,11 @@ class BoundRemoteMethod:
             self._method.name,
             values,
             raw_replies=raw_replies,
+            direct=direct,
             timeout_ms=self._timeout_ms(),
         )
 
-    def _send_raw(self, key_args, sample, parameters, raw_replies):
+    def _send_raw(self, key_args, sample, parameters, raw_replies, direct):
         node, obj = self._obj.synq_session.node, self._obj
         return node.call_raw(
             obj._synq_id,
@@ -559,34 +609,55 @@ class BoundRemoteMethod:
             key_args,
             sample,
             raw_replies=raw_replies,
+            direct=direct,
             parameters=parameters,
             timeout_ms=self._timeout_ms(),
         )
 
     def _bind(self, args, kwargs) -> dict[str, Any]:
+        names = self._method._positional
+        if not kwargs and names is not None and len(names) == len(args):
+            return dict(zip(names, args, strict=True))
         bound = self._method._signature.bind(*args, **kwargs)
         bound.apply_defaults()
         return dict(bound.arguments)
 
     def _python_hook(self, slot: str):
+        hook = getattr(self._method, slot)
+        if hook is None:
+            return None
         from SpiriSynq.wasm import WasmFunction
 
-        hook = getattr(self._method, slot)
-        return None if hook is None or isinstance(hook, WasmFunction) else hook
+        return None if isinstance(hook, WasmFunction) else hook
 
-    async def _start(self, args, kwargs):
+    def _start(self, args, kwargs, *, direct=False):
         """Send the call, through a Python `before_call` if there is one. Its request."""
         m = self._method
         bound = self._bind(args, kwargs)
         raw_replies = True
         before = self._python_hook("before_call_func")
         if before is None:
-            return self._send(bound, raw_replies=raw_replies)
+            return self._send(bound, raw_replies=raw_replies, direct=direct)
         key_args = {k: bound[k] for k in m.placeholders() if k in bound}
-        call = Call(self, key_args, raw_replies)
-        await before(self._obj, call, **bound)
+        call = Call(self, key_args, raw_replies, direct)
+        result = before(self._obj, call, **bound)
+        if inspect.isawaitable(result):
+            return self._finish_hook(call, result)
+        return self._sent(call)
+
+    async def _finish_hook(self, call, result):
+        await result
+        return self._sent(call)
+
+    async def _astart(self, args, kwargs):
+        request = self._start(args, kwargs)
+        return await request if inspect.isawaitable(request) else request
+
+    def _sent(self, call):
         if call.request is None:
-            raise RuntimeError(f"{m.name}'s before_call returned without sending the call")
+            raise RuntimeError(
+                f"{self._method.name}'s before_call returned without sending the call"
+            )
         return call.request
 
     def _decode(self, value, error, hint):
@@ -613,7 +684,7 @@ class BoundRemoteMethod:
 
     async def _aresults(self, args, kwargs) -> AsyncIterator:
         """The values the caller gets, from async code."""
-        request = await self._start(args, kwargs)
+        request = await self._astart(args, kwargs)
         session = self._obj.synq_session
         after = self._python_hook("after_call_func")
         hint = self._method.return_hint()
@@ -694,7 +765,7 @@ def remote_method_raw(
     generator: bool = False,
     guard: bool = True,
 ):
-    """A remote method that gets the raw `Query` and yields its `Reply`s itself. With
+    """A remote method that gets the raw `Query` and returns or yields replies. With
     `generator=True`, callers get a stream of values, not one. `guard` is as for
     `remote_method`."""
     if func is not None:

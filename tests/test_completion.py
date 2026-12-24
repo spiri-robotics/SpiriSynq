@@ -617,7 +617,7 @@ def run_shell(
         rc.write_text(rc_head("$", bin_dir) + completion.script("bash") + extra_rc)
         return type_into(["bash", "--noprofile", "--rcfile", str(rc), "-i"], env, keys)
     fpath = tmp_path / "zfunc"
-    fpath.mkdir()
+    fpath.mkdir(exist_ok=True)  # Failure diagnostics run the shell a second time.
     (fpath / "_synq").write_text(completion.script("zsh"))  # autoloaded, as installed
     (tmp_path / ".zshrc").write_text(
         rc_head("%", bin_dir) + f"fpath=({fpath} $fpath)\nautoload -U compinit; compinit -u -D\n"

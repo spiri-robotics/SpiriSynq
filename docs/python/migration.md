@@ -77,7 +77,7 @@ Settings are per field, as class attributes named after the field. See
 | `synq_signal_missing_parent` | Gone: a value for a nested dataclass that's `None` is bad data. |
 | `synq_signal_tombstone`, `synq_is_deleted` | `synq_signal_alive(alive)` and `synq_alive`. See [Liveliness](../guide/liveliness.md). |
 | `synq_mtime` | Gone. |
-| Callbacks on zenoh's background thread, never on asyncio's loop | Each object's changes are delivered in order, one at a time, on the session's thread pool, or on an asyncio loop with `Session(loop=...)`. Signal handlers can be `async def`. See [Where callbacks run](../guide/callbacks.md#where-callbacks-run). |
+| Callbacks on zenoh's background thread, never on asyncio's loop | Each object's changes are delivered in order, one at a time, on the session's native driver thread, or on an asyncio loop with `Session(loop=...)`. Signal handlers can be `async def`. See [Where callbacks run](../guide/callbacks.md#where-callbacks-run). |
 | Callbacks connected to `events` that set fields | Still work. For logic that should run however a field changes, `@on_change.owner` and `@on_change.mirror` (see [Reacting to changes](../guide/callbacks.md)). |
 
 ## Nested objects become links
@@ -95,7 +95,7 @@ dataclasses still sync field by field, as in 0.x. See
 | --- | --- |
 | `@method.client()`: transform the result on the caller | `@method.after_call`: an async generator over the call's replies, yielding what the caller gets. |
 | `@method.client(raw=True)`: take the `zenoh.Reply` | `@method.after_call`, reading each `Reply`'s `payload`, `encoding` and `attachment`. |
-| `@method.server()`: take the `zenoh.Query` | `@remote_method_raw`: an async generator that gets the `Query` and yields `Reply`s. |
+| `@method.server()`: take the `zenoh.Query` | `@remote_method_raw`: a method that gets the `Query` and returns or yields replies. |
 | `mirror.method.timeout(5)(...)` | `@remote_method(timeout=5)` |
 | `mirror.method.retries(n)` | Gone. |
 | `mirror.method.sync(...)` | `mirror.method(...)`; `mirror.method.as_async(...)` for asyncio. |

@@ -3,13 +3,8 @@
 Most programs use the default session, `current_session.get()`, opened on first use. Open your
 own for a custom zenoh configuration, or to join several networks from one process.
 
-Threads: the core's notices come out on a *pump* thread, which hands replies to the calls
-waiting for them, and never runs user code. Each object's other notices (field changes, and
-with them signals and callbacks) go to a *strand* of its own: they're handled one at a time, in
-order, on the session's executor, or on its asyncio loop if it has one. Different objects'
-strands run in parallel on an executor. A remote method call takes its turn on its object's
-strand too, so it runs after the changes that came before it, but the strand only starts it:
-calls run concurrently, `async def` ones on the loop if there is one, others on the executor.
+Native callbacks deliver notices inline unless the session has an explicit asyncio loop.
+Synchronous handlers hold up delivery. Async methods run as tasks.
 """
 
 from __future__ import annotations
@@ -17,7 +12,6 @@ from __future__ import annotations
 import asyncio
 import atexit
 import collections
-import concurrent.futures
 import contextlib
 import json
 import os
@@ -38,7 +32,7 @@ from SpiriSynq.link import check_topic
 if TYPE_CHECKING:
     from SpiriSynq.syncable_objects import SyncableObject
 
-_BATCH = 1024  # the most changes the pump reads before handing them out
+_BATCH = 1024  # the most changes a callback reads before handing them out
 
 _REQUEST_NOTICES = (_core.Reply, _core.RequestEnded, _core.Discovered, _core.SchemaFetched)
 
@@ -54,7 +48,7 @@ class _Strand:
     sees what came before it, and a fresh mirror's state is whole when it's ready.
 
     Each notice waits in a one-item list, emptied when it's handled or dropped. `scheduled` is
-    whether a run is queued on the executor or loop; `owner` is the thread handling the
+    whether a run is queued for delivery; `owner` is the thread handling the
     notices now, if any.
     """
 
@@ -150,9 +144,12 @@ class Session:
     defaults (peer mode, finding peers by multicast). `call_timeout` is how long, in seconds, a
     remote call waits when its method doesn't say.
 
-    `executor` is where field changes, signals and callbacks are delivered, and plain `def`
-    remote methods run: by default, a thread pool of the session's own. With `loop`, an asyncio
-    event loop, changes are delivered and `async def` remote methods run on that loop instead.
+    Synchronous callbacks and remote methods run on the session's native driver thread.
+    Give `loop` to deliver on that asyncio loop instead. The limits on a synchronous
+    delivery step are in seconds. Exceeding `handler_timeout` raises TimeoutError on
+    return. At `handler_cutoff` the default `handler_policy="inject"` requests a
+    TimeoutError in the active thread. It can interrupt application code at an unsafe point.
+    Use `"return-only"` to check only at return or `"abort"` to abort the whole process.
     """
 
     def __init__(
@@ -161,9 +158,11 @@ class Session:
         *,
         base_topic: str | None = None,
         call_timeout: float = 10.0,
+        handler_timeout: float = 0.1,
+        handler_cutoff: float = 0.2,
+        handler_policy: str = "inject",
         wasm_timeout: float = 1.0,
         wasm_memory_mib: int = 64,
-        executor: concurrent.futures.Executor | None = None,
         loop: asyncio.AbstractEventLoop | None = None,
     ):
         if config is None:
@@ -172,6 +171,7 @@ class Session:
             config = json.dumps(config)
         self.base_topic = base_topic if base_topic is not None else _default_base_topic()
         self.call_timeout = call_timeout
+        self._watchdog = _core.HandlerWatchdog(handler_timeout, handler_cutoff, handler_policy)
         self.node = _core.Node(config, wasm_timeout=wasm_timeout, wasm_memory_mib=wasm_memory_mib)
         from SpiriSynq.callbacks import install_async_handlers
 
@@ -191,12 +191,21 @@ class Session:
         self._delivered = threading.Condition(self._lock)
         self._waiting = 0  # threads in `wait`, handling a strand's notices themselves
         self._closed = threading.Event()
-        self._own_executor = executor is None
-        self.executor = executor or concurrent.futures.ThreadPoolExecutor(32, "SpiriSynq")
         self.loop = loop
         self._warned_off_loop = False
-        self._pump = threading.Thread(target=self._run_pump, name="SpiriSynq pump", daemon=True)
-        self._pump.start()
+        self._delivery_ident: int | None = None
+        session = weakref.ref(self)
+
+        def ready():
+            current = session()
+            if current is not None and not current._closed.is_set():
+                current._delivery_ident = threading.get_ident()
+                try:
+                    current._receive(0)
+                finally:
+                    current._delivery_ident = None
+
+        self.node.on_ready(ready)
         _live.add(self)
         logger.debug(f"opened session {self.node.zid}")
 
@@ -282,6 +291,18 @@ class Session:
             wait = 0.1 if deadline is None else min(0.1, deadline - time.monotonic())
             if wait <= 0:
                 raise TimeoutError("no reply in time")
+            if isinstance(q, _core.CallReplies):
+                notice = q.recv(wait)
+                if notice is not None:
+                    return notice
+                continue
+            if (
+                threading.get_ident() == self._delivery_ident
+                and q.empty()
+                and not self._closed.is_set()
+            ):
+                self._receive(wait)
+                continue
             try:
                 return q.get(timeout=wait)
             except queue.Empty:
@@ -291,7 +312,8 @@ class Session:
     def notices(self, request, timeout: float | None) -> Iterator:
         """A request's notices, until it ends."""
         deadline = None if timeout is None else time.monotonic() + timeout
-        q = self._request_queue(request)
+        direct = isinstance(request, _core.CallReplies)
+        q = request if direct else self._request_queue(request)
         try:
             while True:
                 notice = self._take(q, deadline)
@@ -299,13 +321,15 @@ class Session:
                     break
                 yield notice
         except (GeneratorExit, TimeoutError, RuntimeError):
-            self._abandon(request)
+            if not direct:
+                self._abandon(request)
             raise
         self._end_request(request, notice)
 
     def _end_request(self, request, notice) -> None:
-        with self._lock:
-            self._requests.pop(request, None)
+        if not isinstance(request, _core.CallReplies):
+            with self._lock:
+                self._requests.pop(request, None)
         if notice.end == "cut_short":
             raise TimeoutError("the call was cut short: no answer in time")
 
@@ -317,6 +341,11 @@ class Session:
 
     async def areplies(self, request, timeout: float | None) -> AsyncIterator[tuple[Any, Any]]:
         """`replies`, for async code."""
+        # A blocking call with async hooks can run its own loop inside a callback.
+        if threading.get_ident() == self._delivery_ident:
+            for item in self.replies(request, timeout):
+                yield item
+            return
         loop = asyncio.get_running_loop()
         deadline = None if timeout is None else loop.time() + timeout
         q = self._request_queue(request)
@@ -324,7 +353,7 @@ class Session:
             while True:
                 if deadline is not None and loop.time() >= deadline:
                     raise TimeoutError("no reply in time")
-                # Register under the pump's lock so a reply cannot slip between
+                # Register under the session lock so a reply cannot slip between
                 # the empty check and going to sleep.
                 with self._lock:
                     if not q.empty():
@@ -415,37 +444,33 @@ class Session:
 
     # --- the threads ----------------------------------------------------------------------
 
-    def _run_pump(self) -> None:
+    def _receive(self, timeout: float) -> None:
+        """Drain a native wakeup or progress a nested wait on the delivery thread."""
         node = self.node
-        while not self._closed.is_set():
-            notice = node.next_notice(0.2)  # None once the node is closed
-            # Then whatever else is ready, so each strand is scheduled once for the lot.
+        notice = node.next_notice(timeout)
+        while notice is not None:
             changes = []
-            while notice is not None:
+            while notice is not None and len(changes) < _BATCH:
                 if isinstance(notice, _REQUEST_NOTICES):
                     self._post_reply(notice)
                 else:
                     changes.append(notice)
-                notice = node.next_notice(0) if len(changes) < _BATCH else None
+                notice = node.next_notice(0)
             if changes:
                 self._deliver(changes)
-        with self._delivered:
-            self._delivered.notify_all()
 
     def _schedule(self, func, *args) -> None:
-        """Run `func(*args)` where this session delivers changes."""
+        if self.loop is None:
+            func(*args)
+            return
         try:
-            if self.loop is not None:
-                self.loop.call_soon_threadsafe(func, *args)
-            else:
-                self.executor.submit(func, *args)
-        except RuntimeError:  # the loop or the executor is closed
-            logger.debug(f"dropped {getattr(func, '__name__', func)}: nowhere to run it")
+            self.loop.call_soon_threadsafe(func, *args)
+        except RuntimeError:
+            logger.debug(f"dropped {getattr(func, '__name__', func)}: loop closed")
 
     def _deliver(self, notices: list) -> None:
         """Queue notices on their objects' strands, and make sure those strands run."""
-        # A lone call with no earlier work can go straight to the executor. The
-        # pump is the only producer, so later changes cannot pass this submission.
+        # A single call can skip batching when no earlier change is waiting.
         if self.loop is None and len(notices) == 1 and isinstance(notices[0], _core.Call):
             call = notices[0]
             with self._lock:
@@ -453,7 +478,7 @@ class Session:
                 obj = self._objects.get(call.object)
                 idle = strand is None or (not strand and strand.owner is None)
             if idle and obj is not None:
-                self._schedule_call(obj, call)
+                self._serve(obj, call)
                 return
         start = []
         with self._delivered:
@@ -473,7 +498,7 @@ class Session:
             self._schedule(self._run_strand, object_id, strand)
 
     def _run_strand(self, object_id: _core.ObjectId, strand: _Strand) -> None:
-        """Handle a strand's notices: on a loop, one per callback; on an executor, all of them."""
+        """Handle a strand's notices: on a loop, one per callback; otherwise, all of them."""
         me = threading.current_thread()
         with self._lock:
             strand.scheduled = False
@@ -512,8 +537,11 @@ class Session:
             if strand is None:
                 strand = self._strands[obj._synq_id] = _Strand()
             nested = strand.owner is me
-            # On a loop, only the loop's own thread may handle notices.
-            elsewhere = self.loop is not None and _running_loop() is not self.loop
+            elsewhere = (
+                threading.get_ident() != self._delivery_ident
+                if self.loop is None
+                else _running_loop() is not self.loop
+            )
             if not nested and (strand.owner is not None or elsewhere):
                 strand = None
             elif not nested:
@@ -524,17 +552,22 @@ class Session:
         try:
             while not done.is_set():
                 with self._delivered:
-                    while not strand:
-                        left = None if deadline is None else deadline - time.monotonic()
-                        if (left is not None and left <= 0) or self._closed.is_set():
-                            return done.is_set()
+                    left = None if deadline is None else deadline - time.monotonic()
+                    if (left is not None and left <= 0) or self._closed.is_set():
+                        return done.is_set()
+                    wait = min(0.1, left) if left is not None else 0.1
+                    if not strand and threading.get_ident() != self._delivery_ident:
                         self._waiting += 1
                         try:
-                            self._delivered.wait(min(0.1, left) if left is not None else 0.1)
+                            self._delivered.wait(wait)
                         finally:
                             self._waiting -= 1
+                        continue
                     notice = strand.pop()
-                self._dispatch(notice)
+                if notice is None:
+                    self._receive(wait)
+                else:
+                    self._dispatch(notice)
             return True
         finally:
             if not nested:
@@ -547,8 +580,8 @@ class Session:
             return
         self._warned_off_loop = True
         logger.warning(
-            f"{what} was set off the session's event loop: set fields from the loop, and make "
-            f"remote methods that set them `async def` (warned once per session)"
+            f"{what} was set off the session's event loop: set fields on that loop"
+            f" (warned once per session)"
         )
 
     def _dispatch(self, notice) -> None:
@@ -556,7 +589,6 @@ class Session:
         if obj is None:
             return
         if isinstance(notice, _core.Call):
-            # Started in its turn, after the changes that came before it, but run beside them.
             self._serve(obj, notice)
             return
         try:
@@ -565,22 +597,17 @@ class Session:
             logger.exception(f"{obj.synq_absolute_path}: error handling {type(notice).__name__}")
 
     def _serve(self, obj: SyncableObject, call: _core.Call) -> None:
-        """Start a remote method: `async def` ones on the loop, if there is one."""
-        if self.loop is not None and obj._synq_is_async(call):
-            coroutine = obj._synq_aserve(call)
-            try:
-                asyncio.run_coroutine_threadsafe(coroutine, self.loop)
-            except RuntimeError:  # the loop is closed
-                coroutine.close()
-                logger.debug(f"{obj.synq_absolute_path}: dropped a call: the loop is closed")
+        if not obj._synq_is_async(call):
+            obj._synq_serve(call)
             return
-        self._schedule_call(obj, call)
+        from SpiriSynq.remote_callables import service_loop
 
-    def _schedule_call(self, obj: SyncableObject, call: _core.Call) -> None:
+        coroutine = obj._synq_aserve(call)
         try:
-            self.executor.submit(obj._synq_serve, call)
-        except RuntimeError:  # the executor is shut down
-            logger.debug(f"{obj.synq_absolute_path}: dropped a call: the executor is shut down")
+            asyncio.run_coroutine_threadsafe(coroutine, self.loop or service_loop())
+        except RuntimeError:
+            coroutine.close()
+            logger.debug(f"{obj.synq_absolute_path}: dropped a call: the loop is closed")
 
     def close(self) -> None:
         """Close every object and the zenoh session."""
@@ -593,9 +620,9 @@ class Session:
         for loop, ready in waiters:
             with contextlib.suppress(RuntimeError):
                 loop.call_soon_threadsafe(ready.set)
+        with self._delivered:
+            self._delivered.notify_all()
         self.node.close()
-        if self._own_executor:
-            self.executor.shutdown(wait=False, cancel_futures=True)
         _live.discard(self)
 
     def __del__(self):

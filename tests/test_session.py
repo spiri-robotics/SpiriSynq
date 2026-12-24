@@ -198,7 +198,7 @@ def test_a_schema_fetch_answered_with_an_error(session):
 
 
 def test_waiting_in_a_callback_times_out_and_ends_with_the_session(open_session):
-    s = open_session("waiting")
+    s = open_session("waiting", handler_timeout=1, handler_cutoff=2)
     counter = Counter("counter", synq_authoritive=True, synq_session=s)
     results = []
     started = threading.Event()

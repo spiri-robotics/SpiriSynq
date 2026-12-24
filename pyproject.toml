@@ -40,6 +40,8 @@ cache-keys = [{file = "pyproject.toml"}, {file = "rust/Cargo.lock"}, {file = "ru
 testpaths = ["tests"]
 
 [tool.coverage.run]
+# Native driver callbacks run on threads created outside Python threading.
+core = "sysmon"
 concurrency = ["thread"]
 # The completion server runs as its own process: measure it too.
 patch = ["subprocess"]

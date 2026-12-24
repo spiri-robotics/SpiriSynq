@@ -553,9 +553,12 @@ def test_a_mirror_that_writes_a_refused_link_never_hears_about_it(other, open_se
     assert mirror.camera == Link("host/robot/cam0")
 
     third = open_session()
-    fresh = Robot.from_topic("host/robot/shelf9", session=third)
     third_bad: list[tuple[str, str]] = []
-    fresh.synq_signal_bad_data.connect(lambda path, reason: third_bad.append((path, reason)))
+    # Subscribe before delivery starts. The refusal can arrive before a
+    # blocking from_topic returns, and signals do not replay past emissions.
+    with third._lock:
+        fresh = Robot.from_topic("host/robot/shelf9", session=third, wait=False)
+        fresh.synq_signal_bad_data.connect(lambda path, reason: third_bad.append((path, reason)))
     wait_for(lambda: isinstance(fresh.camera, ObjectNotFound))  # a later mirror is the one told
     assert fresh.camera.topic == "host/robot/cam0"
     wait_for(lambda: len(third_bad) > 0)

@@ -6,13 +6,14 @@
 # point at it: make VALE=/path/to/vale lint-docs
 VALE ?= vale
 
-.PHONY: help check lint format test docs docs-serve pdf lint-docs clean rust-lint rust-test mutants interpreters ts-prototype ts-build ts-test
+.PHONY: help check perf lint format test docs docs-serve pdf lint-docs clean rust-lint rust-test mutants interpreters ts-prototype ts-build ts-test
 
 help:
 	@echo "make check       lint and test and build docs, as CI does"
 	@echo "make lint        ruff format --check and ruff check"
 	@echo "make format      apply ruff formatting and fixes"
 	@echo "make test        run pytest"
+	@echo "make perf        RPC latency samples, optional BASE_PYTHON=path/to/base/python"
 	@echo "make rust-lint   cargo fmt --check and clippy, for the Rust core"
 	@echo "make rust-test   Rust tests, failing below 100% line and function coverage"
 	@echo "make mutants     mutation testing of the Rust core, in Docker (before every tag)"
@@ -39,6 +40,9 @@ format:
 test:
 	uv run pytest
 
+perf:
+	uv run --no-sync python scripts/bench_rpc.py $(if $(BASE_PYTHON),--base-python "$(BASE_PYTHON)") $(PERF_ARGS)
+
 rust-lint:
 	cd rust && cargo fmt --check
 	cd rust && cargo clippy --locked --all-targets -- -D warnings
@@ -48,13 +52,15 @@ rust-lint:
 #   nix develop .#rust -c make rust-test
 # The extension module is measured by its Python tests (tests/core), with an instrumented
 # build installed for the run; a plain build is put back afterwards.
+# Enable continuous LLVM counters in the extension for the child that deliberately aborts.
+COVERAGE_COUNTERS := $(if $(filter Linux,$(shell uname -s)),-Cllvm-args=-runtime-counter-relocation)
 rust-test:
 	status=0; (cd rust && export LLVM_COV=$${LLVM_COV:-$$(command -v llvm-cov)} LLVM_PROFDATA=$${LLVM_PROFDATA:-$$(command -v llvm-profdata)} \
 		&& { [ -n "$$LLVM_COV" ] || unset LLVM_COV; } && { [ -n "$$LLVM_PROFDATA" ] || unset LLVM_PROFDATA; } \
 		&& eval "$$(cargo llvm-cov show-env --sh)" \
 		&& cargo llvm-cov clean --workspace \
 		&& cargo test --locked --workspace --exclude spirisynq-python \
-		&& (cd .. && uvx maturin develop --uv --locked -q && uv run --no-sync pytest -q tests/core) \
+		&& (cd .. && uvx maturin develop --uv --locked -q -- $(COVERAGE_COUNTERS) && uv run --no-sync pytest -q tests/core) \
 		&& cargo llvm-cov report --lcov --output-path target/lcov.info \
 		&& cargo llvm-cov report --json --output-path target/coverage.json \
 		&& uv run --no-sync python coverage_gate.py target/lcov.info target/coverage.json) || status=$$?; \

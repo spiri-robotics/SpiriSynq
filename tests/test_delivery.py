@@ -1,20 +1,20 @@
-"""Where changes are delivered and remote methods run: a session's executor, or its loop."""
+"""Where changes are delivered and remote methods run: a session's delivery thread, or its loop."""
 
 import asyncio
-import concurrent.futures
 import threading
 import time
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Iterator
+from contextlib import closing
 from dataclasses import dataclass
 
 import pytest
 from loguru import logger
 
 from SpiriSynq.remote_callables import Query, Reply, RpcException, remote_method, remote_method_raw
-from SpiriSynq.session import _Strand
+from SpiriSynq.session import Session, _Strand
 from SpiriSynq.syncable_objects import SyncableObject
 
-from .conftest import wait_for
+from .conftest import config, wait_for
 
 
 @dataclass
@@ -84,9 +84,8 @@ def on_loop(loop, func):
     return asyncio.run_coroutine_threadsafe(step(), loop).result(10)
 
 
-def test_changes_arrive_in_order_on_the_executor(open_session, other):
-    executor = concurrent.futures.ThreadPoolExecutor(4, "mine")
-    s = open_session("pooled", executor=executor)
+def test_changes_arrive_in_order_on_native_threads(open_session, other):
+    s = open_session("pooled")
     gauge = Gauge("gauge", synq_authoritive=True, synq_session=s)
     heard = []
     gauge.events.value.connect(lambda v: heard.append((v, threading.current_thread().name)))
@@ -96,11 +95,28 @@ def test_changes_arrive_in_order_on_the_executor(open_session, other):
     wait_for(lambda: heard and heard[-1][0] == 20)
     values = [v for v, _ in heard]
     assert values == sorted(set(values))  # in order; waiting ones may have been dropped
-    assert all(name.startswith("mine") for _, name in heard)
-    assert mirror.where().startswith("mine")
-    s.close()
-    assert executor.submit(lambda: 1).result() == 1  # not the session's to shut down
-    executor.shutdown()
+    assert not hasattr(s, "_pump")
+    assert all(name != threading.current_thread().name for _, name in heard)
+    # A fresh Python thread state on each native callback would lose its
+    # thread-local data, including the identity returned by current_thread().
+    assert mirror.where() == mirror.where() == heard[-1][1]
+    assert mirror.awhere() == "SpiriSynq async"
+
+
+def test_callback_can_wait_for_another_call(session, other):
+    first = Gauge("first", synq_authoritive=True)
+    second = Gauge("second", synq_authoritive=True, synq_session=other)
+    proxy = Gauge.from_topic("other/second", session=session)
+    mirror = Gauge.from_topic("host/first", session=other)
+    seen = []
+    first.events.value.connect(
+        lambda v: seen.append((threading.current_thread(), proxy.read(), proxy.hooked()))
+    )
+    mirror.value = 7
+    wait_for(lambda: seen)
+    thread, value, hooked = seen[0]
+    assert thread is not threading.current_thread()
+    assert (value, hooked) == (second.value, f"1 on {thread.name}")
 
 
 def test_changes_and_async_methods_on_a_loop(open_session, other, loop):
@@ -114,7 +130,7 @@ def test_changes_and_async_methods_on_a_loop(open_session, other, loop):
     assert mirror.awhere() == "loop"
     assert list(mirror.count(3)) == [0, 1, 2]
     assert mirror.raw() == "loop"
-    assert mirror.where() != "loop"  # plain `def` methods run on the executor
+    assert mirror.where() == "loop"
     with pytest.raises(RpcException, match="PermissionError: not you"):
         mirror.fail()
     with pytest.raises(RpcException, match="TypeError"):
@@ -166,13 +182,6 @@ def test_strands_that_are_gone_or_taken(session):
 
 
 def test_nowhere_to_deliver(open_session):
-    executor = concurrent.futures.ThreadPoolExecutor(1)
-    s = open_session("closing", executor=executor)
-    gauge = Gauge("gauge", synq_authoritive=True, synq_session=s)
-    executor.shutdown()
-    s._schedule(print, "never")
-    s._schedule_call(gauge, None)
-
     loop = asyncio.new_event_loop()
     loop.close()
     looped = open_session("closed", loop=loop)
@@ -300,23 +309,26 @@ def test_async_handlers_on_a_loop_run_as_tasks(open_session, other, loop):
     assert seen[:2] == [("start", 1, "loop"), ("start", 2, "loop")]
 
 
-def test_async_handlers_on_an_executor_run_to_the_end(open_session, other):
-    gauge = Gauge("gauge", synq_authoritive=True, synq_session=other)
-    s = open_session("pooled")
-    mirror = Gauge.from_topic("other/gauge", session=s)
-    seen = []
+def test_async_signal_does_not_block_default_delivery(other):
+    gauge = Gauge("gauge", synq_authoritive=True)
+    mirror = Gauge.from_topic("host/gauge", session=other)
+    started = threading.Event()
+    finished = threading.Event()
+    gate = asyncio.Event()
 
     async def on_value(value):
-        seen.append(("start", value))
-        await asyncio.sleep(0.01)
-        seen.append(("end", value))
+        if value == 1:
+            started.set()
+            await gate.wait()
+            finished.set()
+        else:
+            gate.set()
 
     mirror.events.value.connect(on_value)
     gauge.value = 1
-    wait_for(lambda: seen)  # else 2 may replace 1 before 1's handler starts
+    wait_for(started.is_set)
     gauge.value = 2
-    wait_for(lambda: len(seen) == 4)
-    assert seen == [("start", 1), ("end", 1), ("start", 2), ("end", 2)]
+    wait_for(finished.is_set)
 
 
 def test_a_failing_async_handler_is_logged(open_session, other, loop):
@@ -428,3 +440,145 @@ def test_a_slow_handler_skips_to_the_latest_value(other):
     assert values == sorted(values) and len(values) < 100  # in order, some dropped
     assert chunks == [str(i) for i in range(1, 101)]  # its own encoding: every sample kept
     feed.close()
+
+
+def test_slow_steps_fail_and_delivery_continues(open_session, other):
+    @dataclass
+    class Slow(Gauge):
+        synq_type_id = "c0fae594-09f3-4ac9-9f68-63e1fdc5abef:1"
+
+        @remote_method
+        def pause(self) -> int:
+            threading.Event().wait(0.06)
+            return 1
+
+        @remote_method_raw(generator=True)
+        def pieces(self, query: Query) -> Iterator[Reply]:
+            yield Reply(b"first")
+            threading.Event().wait(0.06)
+            yield Reply(b"late")
+
+    s = open_session("timed", handler_timeout=0.025, handler_cutoff=2)
+    owner = Slow("gauge", synq_authoritive=True, synq_session=s)
+    mirror = Slow.from_topic("timed/gauge", session=other)
+    with pytest.raises(RpcException, match="TimeoutError.*pause"):
+        mirror.pause()
+    replies = mirror.pieces()
+    assert next(replies) == b"first"
+    with pytest.raises(RpcException, match="TimeoutError.*pieces"):
+        next(replies)
+    errors = []
+    handler = logger.add(errors.append, level="ERROR")
+    try:
+        owner.events.value.connect(lambda v: threading.Event().wait(0.06))
+        mirror.value = 7
+        wait_for(lambda: any("blocked synchronous delivery" in m for m in errors))
+        assert mirror.read() == 7
+    finally:
+        logger.remove(handler)
+
+
+def test_abort_policy_is_process_wide():
+    import signal
+    import subprocess
+    import sys
+
+    code = """
+import sys, threading
+from dataclasses import dataclass
+from SpiriSynq.session import Session
+from SpiriSynq.syncable_objects import SyncableObject
+from SpiriSynq.remote_callables import remote_method
+if sys.platform != 'win32':
+    import resource
+    resource.setrlimit(resource.RLIMIT_CORE, (0, 0))
+
+@dataclass
+class Blocked(SyncableObject):
+    synq_type_id = "aa1305b8-6079-4087-aae0-88309e473c41:1"
+
+    @remote_method
+    def hang(self) -> int:
+        threading.Event().wait()
+        return 0
+
+s = Session({"listen": {"endpoints": ["tcp/127.0.0.1:0"]},
+             "scouting": {"multicast": {"enabled": False}}},
+             base_topic="local", handler_policy="abort")
+owner = Blocked("blocked", synq_authoritive=True, synq_session=s)
+mirror = Blocked.from_topic("local/blocked", session=s)
+mirror.hang()
+"""
+    result = subprocess.run([sys.executable, "-c", code], capture_output=True, timeout=10)
+    if sys.platform != "win32":
+        assert result.returncode == -signal.SIGABRT, result.stderr
+    assert b"hang blocked synchronous delivery for 200ms" in result.stderr
+
+
+def test_default_policy_interrupts_synchronous_code_and_keeps_serving(other):
+    caught = threading.Event()
+    completed = threading.Event()
+
+    @dataclass
+    class Busy(Gauge):
+        synq_type_id = "f8480ba8-1e96-43de-92f4-d7efe1e8fef7:1"
+
+        @remote_method
+        def unhandled(self) -> int:
+            deadline = time.monotonic() + 2
+            while time.monotonic() < deadline:
+                pass
+            completed.set()
+            return 42
+
+        @remote_method
+        def spin(self) -> int:
+            def work():
+                deadline = time.monotonic() + 2.0
+                while time.monotonic() < deadline:
+                    pass
+
+            try:
+                work()
+            except TimeoutError:
+                caught.set()
+                raise
+            return 42
+
+    owner = Busy("busy", synq_authoritive=True)
+    mirror = Busy.from_topic("host/busy", session=other)
+    with pytest.raises(RpcException, match="TimeoutError.*spin"):
+        mirror.spin()
+    assert caught.is_set()
+    with pytest.raises(RpcException, match="TimeoutError.*unhandled"):
+        mirror.unhandled()
+    assert not completed.is_set()
+    assert mirror.read() == owner.value
+
+
+def test_nested_rpc_on_the_same_connection():
+    @dataclass
+    class Peer(Gauge):
+        synq_type_id = "1a2b3c4d-0000-4000-8000-000000000061:1"
+
+        @remote_method
+        def nested(self) -> int:
+            return proxy.read()
+
+        @remote_method
+        def keyword(self, *, value: int = 7) -> int:
+            return value
+
+    with (
+        closing(Session(config(), base_topic="a")) as a,
+        closing(Session(config(a.node.locators()[0]), base_topic="b")) as b,
+    ):
+        owner = Peer("test", synq_authoritive=True, synq_session=a)
+        target = Peer("test", synq_authoritive=True, synq_session=b, value=42)
+        proxy = Peer.from_topic(target.synq_absolute_path, session=a)
+        caller = Peer.from_topic(owner.synq_absolute_path, session=b)
+        assert caller.nested() == 42
+        assert caller.keyword() == 7
+        assert caller.keyword(value=3) == 3
+        with pytest.raises(TypeError):
+            caller.keyword(3)

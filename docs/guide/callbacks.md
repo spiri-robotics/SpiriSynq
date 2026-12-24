@@ -208,9 +208,8 @@ battery.synq.on("charge_limit_percent", (percent) => charger.setLimit(percent));
 ### Where callbacks run
 
 An object's changes are delivered one at a time, in the order they arrive: a field takes its new
-value, and then its callbacks and signal handlers run. Keep them short: a slow one holds up the
-changes to its object behind it. SpiriSynq's own network thread never runs your code, so a slow
-callback never holds up the network.
+value, and then its callbacks and signal handlers run. Keep them short. A slow synchronous handler
+can hold up other objects in the same session.
 
 When changes come faster than an object's callbacks keep up with, a field's change still
 waiting is dropped when a newer one for that field arrives. Callbacks skip to the latest value,
@@ -228,13 +227,39 @@ mirror's copy, and that can't last past its turn, while an async function runs o
 :::::{tab-item} Python
 :sync: python
 
-A session delivers changes where you tell it to, with one of two arguments:
+By default, a session delivers incoming changes and synchronous calls on the session's Rust driver thread.
+That thread applies the change and emits the Psygnal signal inline. A slow handler delays
+later changes and calls on that session. Zenoh can still receive data and route replies
+to blocking callers.
+A local assignment emits its signal on the assigning thread.
 
-`Session(executor=...)`
-: Deliver on a `concurrent.futures.Executor`. This is the default, with a thread pool of the
-  session's own. Each object's changes still come one at a time and in order, but different
-  objects' changes are delivered in parallel. Your other threads can see a field change at any
-  moment, as with any value shared between threads.
+Each incoming receive hook, field assignment including its synchronous signal handlers, and
+individual field callback gets a separate time budget. Local assignments outside delivery
+are exempt. The same limits apply to synchronous remote methods and each generator step.
+
+```python
+session = Session(handler_timeout=0.1, handler_cutoff=0.2, handler_policy="inject")
+```
+
+Times are in seconds. If a step takes longer than **100 ms**, SpiriSynq raises
+`TimeoutError` when it returns. Change delivery logs the error and continues. Earlier
+changes and side effects remain. The policy determines what happens if the step is
+still running at **200 ms**.
+
+| `handler_policy` | Action at the cutoff |
+| --- | --- |
+| `"inject"` (default) | Ask CPython to raise `TimeoutError` in the delivery thread once. |
+| `"abort"` | Abort the entire process, including other sessions, without normal cleanup. |
+| `"return-only"` | Wait for a return or yield, however long that takes. No interruption. |
+
+:::{warning}
+Injection can interrupt a critical section or cleanup. The handler's own exception
+handler may miss it. Blocking I/O and native code can delay it indefinitely. Catching the
+exception does not make a late result valid. For work that must finish atomically, use
+`"return-only"` with timeouts in the operation itself, or dispatch async work.
+:::
+
+The timeout must be positive and, for injection and abort, shorter than the cutoff.
 
 `Session(loop=...)`
 : Deliver on an asyncio event loop, each change as a callback of its own. A field changes only
@@ -258,30 +283,15 @@ Anything that waits for the network blocks when called as is, and has an `as_asy
 await instead: `Battery.from_topic.as_async(...)`, `mirror.synq_rehydrate.as_async()`, and
 `mirror.m.as_async(...)` for a remote method `m`. On a loop, use the `as_async()` forms. The
 blocking ones work, but hold up the loop, and every change with it, until they're done. A
-callback can wait for another object, but two objects whose callbacks wait for each other wait
-until they time out.
+callback that waits for another object can hit the process cutoff. Avoid circular waits.
 
-Touch a loop's objects from the loop: a field set from another thread changes there, not between
-your coroutine's steps, and SpiriSynq warns the first time it happens. A remote method that sets
-fields should be `async def`, so it runs on the loop.
+Set fields on the session's loop when it has one. SpiriSynq warns the first time another
+thread sets one. Use `as_default()` to make a session with a loop the default.
 
-An `async def` signal handler delivered on a loop starts as a task on that loop, and runs beside
-the changes after it. Delivered on an executor, it runs to the end, in an event loop of its own,
-before the next change. SpiriSynq hands psygnal its own way to run async handlers for this
-(`psygnal.set_async_backend`), unless your program gave it one first. An `async def`
-`@on_change` method raises `TypeError` when its class is defined.
-
-Give both, and changes are delivered on the loop while plain `def` remote methods run on the
-executor (see [Remote methods](remote_methods.md)). The default session, opened on first use,
-delivers on its thread pool. To get a loop's default session, open one with `loop=` and make it
-the default with `as_default()`.
-
-:::{admonition} Not in 1.0.0rc1
-:class: warning
-
-In 1.0.0rc1, `Session` takes neither argument. Changes are delivered on one network thread, which
-your callbacks hold up. To hand values to asyncio, use `loop.call_soon_threadsafe`.
-:::
+An `async def` signal handler runs as a task on the emitting loop or, if there is none,
+on SpiriSynq's background asyncio loop. It can overlap later changes. SpiriSynq supplies
+Psygnal's async backend unless the program already set one. A field callback decorated
+with `@on_change` must be synchronous.
 :::::
 
 :::::{tab-item} TypeScript

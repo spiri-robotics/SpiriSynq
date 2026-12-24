@@ -71,3 +71,4 @@ ts/dist/
 
 # Mutation testing output (`make mutants`).
 /.mutants/
+/rpc-performance.json

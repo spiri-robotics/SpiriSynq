@@ -662,7 +662,7 @@ YAML (encoding `application/yaml`); everything else passes through to the bindin
 | --- | --- | --- |
 | `<field>`, `<field>/<sub-field>`… | owner and mirrors | puts of field values |
 | `@<method key>` | owner's queryable | remote calls |
-| `sr_rehydrate` | owner's queryable | full state; `type=<$id>` says what the fetcher wants, and an owner of another type answers `wrong type` instead of values; with `field=<key>`, one on-demand field's last value |
+| `sr_rehydrate` | owner's queryable | full state; with `field=<key>`, one on-demand field's last value |
 | `sr_metadata`, `sr_metadata/<type>` | owner's queryable | `{topic, owner: <zid>, type: <$id>, bases: [<$id>…]}` |
 | `sr_object_schema`, `sr_type_schema/<type>` | owner's queryable | the type's schema |
 | `sr_alive/<zid>` | owner's liveliness token | the owner is alive, in that session |
@@ -741,9 +741,9 @@ A Cargo workspace in `rust/`. Lower crates know nothing about the ones above the
 - Field values inside the core are `spirisynq_yaml::Value`. Each binding converts them to and
   from native values; none of them parses YAML.
 - The core reports what happened (field changed, link re-pointed, token gone, call arrived) as
-  events. Each binding delivers them its own way: Python posts them to the asyncio loop, C calls a
+  events. Each binding delivers them its own way: Python delivers them inline or on an asyncio loop, C calls a
   function pointer, JS resolves promises and fires callbacks.
-- Native bindings run the core on one driver thread owned by `spirisynq-zenoh` (zenoh brings
+- Native bindings serialize engine access in `spirisynq-zenoh` (zenoh brings
   its own runtime; no Tokio owned by SpiriSynq); the browser runs it on the page's event loop
   (`wasm-bindgen-futures`).
 - Python packaging moves from hatchling to maturin (mixed Rust/Python project:
@@ -780,10 +780,25 @@ A Cargo workspace in `rust/`. Lower crates know nothing about the ones above the
 - Code runs on a pool of Extism hosts, one per piece of code running at once, each compiling
   what it runs on first use. `Node(config, wasm_timeout=1.0, wasm_memory_mib=64)` sets the
   limits.
-- Notices come from `Node.next_notice(timeout)`, one class per kind (`Incoming`, `Call`,
+- Python delivers synchronous calls and incoming changes inline on the Rust session driver or
+  the configured asyncio loop. Async methods and signal handlers run as tasks. Each session's
+  `HandlerWatchdog` times synchronous Python callbacks, signal delivery and each RPC step.
+  On return, a late result becomes `TimeoutError`. The default watchdog releases its mutex
+  before acquiring the GIL, rechecks the active step, then requests one exception. Before
+  reusing that thread, the binding clears any pending request. Nested calls keep their outer
+  deadline. Injection can interrupt cleanup or be delayed indefinitely by native code.
+  Abort mode needs no GIL. Return-only mode starts no watchdog thread.
+- A blocking Python RPC normally waits on a private receiver registered before sending.
+  Replies and the end go to that receiver until completion, even if the caller stops
+  reading early. A nested call on the driver processes pending input while it waits. Async callers
+  and WASM reply hooks also use the shared notice stream.
+- Shared notices come from `Node.next_notice(timeout)`, one class per kind (`Incoming`, `Call`,
   `Reply`…, and `SchemaFetched` for a schema fetch). It waits without the GIL and wakes every
-  100 ms so Ctrl-C works. The engine never calls into Python, so the driver thread never needs
-  the GIL. The Python layer decides how to dispatch notices (asyncio, a thread).
+  100 ms so Ctrl-C works. The driver attaches to Python once on the first wakeup and
+  retains its thread state across callbacks. It releases the GIL for the next wait and
+  engine work, then drains notices in Python after releasing the engine lock. Explicit
+  close releases the GIL during the join. Closing from inside delivery or collecting
+  an attached node delegates the join to a separate thread.
 - Field values convert directly between `Value` and Python: `None`, `bool`, `int` (64-bit),
   `float`, `str`, `bytes`, lists (tuples go out as lists), dicts, and `_core.Tagged(tag,
   value)` for local tags such as `!Link`. Python never parses YAML. Values nested more than
@@ -799,17 +814,22 @@ A Cargo workspace in `rust/`. Lower crates know nothing about the ones above the
 - Raw payloads (`_core.Sample`) are copied once into and out of Python. Zero-copy, including
   shared memory, would need Python's buffer protocol, which PyO3 only offers as `unsafe`. Left
   for when it's needed; it would go in the unsafe table below.
-- No `unsafe`: PyO3's macros work under `#![forbid(unsafe_code)]`.
+- The two CPython calls in the watchdog are listed in the unsafe table below.
 - Packaging: maturin builds the wheel (abi3, Python 3.13 and up). `uv sync` rebuilds the
   extension when Rust sources change (`tool.uv.cache-keys`). Platform wheels for PyPI need
   the publish workflow to build per platform; not done yet.
 
 ### The zenoh transport
 
-- zenoh's callbacks only queue what arrived. One driver thread hands it to the engine and
-  carries out the engine's commands, so the engine is never called from inside zenoh. The
-  binding works the engine through `Node::with(|session| …)` (commands go out when it returns)
-  and takes notices from a channel.
+- RPC replies, their completion and method queries on nodes without a delivery callback
+  can run the engine directly in
+  a Zenoh callback when the engine lock is free and no driver input is pending.
+  Python session queries run on the driver so Zenoh can receive replies to nested calls.
+  Other inputs also go through the driver. A pending count covers the gap between dequeue
+  and processing, so a new call cannot pass an earlier field update. Local delivery
+  while the engine is sending falls back to the driver without waiting on the lock.
+  The callback hands off any resulting transport commands to avoid recursive I/O.
+  User code still runs outside the engine lock and outside Zenoh callbacks.
 - Every put carries `SourceInfo` (the publisher's id and a sequence number); zenoh doesn't add
   it by itself. A sample or reply from this session is matched to the local publisher or
   queryable by entity id.
@@ -849,6 +869,8 @@ wasmtime, wasm-bindgen) is not SpiriSynq's own code and isn't listed.
 
 | Where | Why | Status |
 | --- | --- | --- |
+| `spirisynq-python/src/watchdog.rs`, `thread_id` | Get CPython's thread identifier while attached. Preserve its bit pattern across the signed PyO3 declaration. | implemented |
+| `spirisynq-python/src/watchdog.rs`, `set_timeout` | CPython's `PyThreadState_SetAsyncExc` takes an active thread id and borrows the built-in exception class or clears the pending exception on null. The interpreter is attached. Arbitrary interruption can leave application state inconsistent. | implemented |
 | `spirisynq-c`: every exported `extern "C"` function | A C API receives raw pointers (strings, buffers, handles) from C/C++ code; Rust can't check them, so reading them is `unsafe` by definition. Each function checks for null and documents what the caller must guarantee. Unavoidable for a C API. | expected, not written yet |
 
 Build order: `yaml` → `schema` → `core` with an in-memory `Transport` for tests → `zenoh` →

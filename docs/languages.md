@@ -38,7 +38,7 @@ the languages and where they run:
 | Methods and hooks | Methods on the class, with `self`. | Functions given to the builder, with the object as `self`, their first parameter. |
 | Arguments | Positional or by keyword. | One object, by name. |
 | Network calls | Block, or `as_async()`. | Always return a `Promise`. |
-| Callbacks | On the session's thread pool, or the asyncio loop given to it. | On the page's event loop. |
+| Callbacks | On the session's delivery thread, or the asyncio loop given to it. | On the page's event loop. |
 | Closing | When garbage collected, or `close()`. | Only `await obj.synq.close()`, or `await using`. |
 | Type identity | From the PyPI package, or written in. | Always written in. |
 | Writing WASM | Python (mamba or MicroPython), Lua, JavaScript, WebAssembly. | JavaScript, as the function itself, or any loader's source as a string. |

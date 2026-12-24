@@ -127,13 +127,22 @@ for value in mirror.count_down(start=3):
     print(value)
 ```
 
-On the owner, a remote method can also be `async def`, or an async generator; SpiriSynq awaits it.
-Callers can't tell the difference. A plain `def` method runs on the session's executor, and an
-`async def` one on the session's loop if it has one, else on the executor, in an event loop of
-its own. A method that changes its object's fields while changes are being delivered on a loop
-should be `async def`, so it runs on the same loop as everything else that touches them (see
-[Where callbacks run](callbacks.md#where-callbacks-run)). On the caller, `as_async()` on a
-generator method returns an async iterator:
+On the owner, a plain `def` runs inline on the session's native driver thread or its configured
+asyncio loop. A slow method holds up other objects and replies. An `async def` runs on the
+configured loop or a background asyncio loop. Use nonblocking I/O there. See
+[Where callbacks run](callbacks.md#where-callbacks-run).
+
+**Synchronous handler limits**
+
+A synchronous remote method has **100 ms** to return or yield each reply by default.
+A late reply is discarded and the caller receives `RpcException` with kind `TimeoutError`.
+Earlier replies and side effects remain. At **200 ms** the default policy requests a
+`TimeoutError` in the handler thread. This can interrupt cleanup and cannot reliably
+stop blocking I/O. The owner's [session settings](callbacks.md#where-callbacks-run)
+also allow checking only at return or aborting the entire process. The caller's network
+timeout is independent. Async methods are outside this watchdog.
+
+On the caller, `as_async()` on a generator method returns an async iterator:
 
 ```python
 async for value in mirror.count_down.as_async(start=3):
@@ -486,7 +495,7 @@ Two hooks run on the process that makes the call, around it:
 Both are optional: without `before_call`, SpiriSynq sends the arguments the usual way; without
 `after_call`, it decodes each reply the usual way.
 
-Both hooks are async. A call to a Zenoh queryable gets back a stream of replies, not one value,
+A call to a Zenoh queryable gets back a stream of replies, not one value,
 so `after_call` reads replies as they arrive and produces results. It doesn't have to produce one
 result per reply. It can join several replies into one result, or split one into several.
 
@@ -507,18 +516,18 @@ written in [WASM](wasm.md).
 :sync: python
 
 The hooks are decorated `@m.before_call` and `@m.after_call`, where `m` is the remote method, and
-each is a method with the same name as it. `before_call` is an `async def`; `after_call` is an
-async generator, yielding the caller's results.
+each is a method with the same name as it. A synchronous `before_call` uses
+`call.send_args_sync(args)` or `call.send_sync(payload, ...)` directly. An async
+`before_call` awaits the corresponding methods below. The `after_call` hook is an
+async generator yielding the caller's results.
 
 | Hook | Usual path | Raw |
 | --- | --- | --- |
 | `before_call` | `await call.send_args(args)` encodes a dict of arguments the usual way | `await call.send(payload=..., parameters=..., encoding=..., attachment=...)` |
 | `after_call` | `reply.decode()` decodes the payload the usual way | `reply.payload` (bytes), `reply.encoding`, `reply.attachment` |
 
-The caller doesn't need to be async: `mirror.m(...)` runs the hooks for you on the calling thread,
-in an event loop of their own, and blocks; `mirror.m.as_async(...)` awaits them. A blocking call
-from a running event loop holds that loop up, and its hooks run on a thread of SpiriSynq's own:
-await `as_async` there instead.
+A blocking caller runs synchronous hooks directly. Async hooks run on the calling thread
+unless it already runs an event loop. In that case, use `as_async()` to keep the loop free.
 :::
 
 :::{tab-item} TypeScript
@@ -754,6 +763,7 @@ The file server's `write`, sending each chunk compressed, with its offset in the
 :sync: python
 
 ```python
+import asyncio
 import struct
 import zlib
 
@@ -763,9 +773,12 @@ class FileTree(SyncableObject):
     @remote_method_raw(key="write/data/{path:**}")
     async def write(self, query: Query, path: str) -> AsyncIterator[Reply]:
         (offset,) = struct.unpack("<Q", query.attachment)
-        with open(Path(self.root) / path, "r+b") as f:
-            f.seek(offset)
-            f.write(zlib.decompress(query.payload))
+        def write_chunk():
+            with open(Path(self.root) / path, "r+b") as f:
+                f.seek(offset)
+                f.write(zlib.decompress(query.payload))
+
+        await asyncio.to_thread(write_chunk)
         yield Reply.encode(None)
 
     @write.before_call
@@ -849,14 +862,26 @@ it isn't.
 :::{tab-item} Python
 :sync: python
 
-A raw remote method is an async generator decorated `@remote_method_raw`, which takes the same
-options as `@remote_method`:
+Use `@remote_method_raw` with the same options as `@remote_method`. The first parameter
+after `self` is the `Query`. A quick synchronous method can return one `Reply` directly.
 
-- Each `Reply` it yields is one Zenoh reply: `Reply(payload, encoding=..., attachment=...)` sends
-  bytes as they are, and `Reply.encode(value)` encodes a value the usual way.
-- The first parameter after `self` is the `Query`.
-- The return annotation is `AsyncIterator[Reply]`.
-- Calling it on the owner itself raises `TypeError`.
+```python
+@remote_method_raw
+def length(self, query: Query) -> Reply:
+    return Reply.encode(len(query.payload))
+
+@length.before_call
+def length(self, call: Call, data: bytes) -> None:
+    call.send_sync(data)
+```
+
+For a sustained stream, use an async generator annotated `AsyncIterator[Reply]` with
+`generator=True`. Await nonblocking operations between chunks. Yielding a reply alone
+doesn't give other tasks a turn. A synchronous generator annotated `Iterator[Reply]`
+holds the delivery thread until it finishes.
+
+`Reply(payload, encoding=..., attachment=...)` sends bytes as they are. `Reply.encode(value)`
+encodes a value the usual way. Calling a raw method directly on the owner raises `TypeError`.
 :::
 
 :::{tab-item} TypeScript

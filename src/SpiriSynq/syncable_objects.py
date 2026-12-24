@@ -621,7 +621,7 @@ class SyncableObject:
         if sample._send is not None:
             raise RuntimeError(f"{path}_before_send returned without sending")
 
-    def _synq_callbacks(self, side: str, path: str) -> None:
+    def _synq_callbacks(self, side: str, path: str, *, incoming: bool = False) -> None:
         _, callbacks = type(self)._synq_member_map()
         for callback in callbacks:
             if callback.side != side or path not in callback.fields:
@@ -633,7 +633,15 @@ class SyncableObject:
             running.add(token)
             try:
                 with _applying(self, NORMAL if side == "owner" else LOCAL):
-                    callback.run(self, path)
+                    if incoming:
+                        self.synq_session._watchdog.run(
+                            f"{self.synq_absolute_path}: {callback.func.__name__}",
+                            callback.run,
+                            self,
+                            path,
+                        )
+                    else:
+                        callback.run(self, path)
             finally:
                 running.discard(token)
 
@@ -650,16 +658,25 @@ class SyncableObject:
         elif isinstance(notice, _core.Rehydrated):
             self._synq_rehydrated(notice.complete)
         elif isinstance(notice, _core.Alive):
-            self.synq_signal_alive.emit(notice.alive)
+            self.synq_session._watchdog.run(
+                f"{self.synq_absolute_path}: alive", self.synq_signal_alive.emit, notice.alive
+            )
         elif isinstance(notice, _core.Listeners):
-            self.synq_signal_listeners.emit(self._synq_path_of(notice.path), notice.listening)
+            self.synq_session._watchdog.run(
+                f"{self.synq_absolute_path}: listeners",
+                self.synq_signal_listeners.emit,
+                self._synq_path_of(notice.path),
+                notice.listening,
+            )
 
     def _synq_bad(self, path: str, reason: str) -> None:
         # An empty path means the whole state was refused (#388893e), so name that rather than print
         # a field list with a hole in it. What listeners get stays `("", reason)`.
         what = f"dropped a value for {path}" if path else "dropped the state it was offered"
         logger.warning(f"{self.synq_absolute_path}: {what}: {reason}")
-        self.synq_signal_bad_data.emit(path, reason)
+        self.synq_session._watchdog.run(
+            f"{self.synq_absolute_path}: bad data", self.synq_signal_bad_data.emit, path, reason
+        )
 
     def _synq_path_of(self, key: str) -> str | None:
         """The attribute path of the field on `key`."""
@@ -681,7 +698,13 @@ class SyncableObject:
                 # Only a field with a Python after_receive gets its samples as they are.
                 holder = self._synq_get(path.rpartition("/")[0]) if "/" in path else self
                 sample = Sample(data.payload, data.encoding, data.attachment, f.hint)
-                value = from_value(to_value(f.after_receive(holder, sample)), f.hint)
+                received = self.synq_session._watchdog.run(
+                    f"{self.synq_absolute_path}: {path} after_receive",
+                    f.after_receive,
+                    holder,
+                    sample,
+                )
+                value = from_value(to_value(received), f.hint)
             else:
                 wire = data
                 value = from_value(wire, f.hint)
@@ -714,10 +737,15 @@ class SyncableObject:
         if self.synq_follow_links and not self.synq_authoritive:
             value = self._synq_follow(path, value, f.hint)
         with _applying(self, APPLIED if self.synq_authoritive else QUIET):
-            if not self._synq_set(path, value):
+            # Psygnal emits inside setattr. Keep core locking and link resolution outside.
+            if not self.synq_session._watchdog.run(
+                f"{self.synq_absolute_path}: {path}", self._synq_set, path, value
+            ):
                 self._synq_bad(path, "the dataclass holding it is None")
                 return
-            self._synq_callbacks("owner" if self.synq_authoritive else "mirror", path)
+            self._synq_callbacks(
+                "owner" if self.synq_authoritive else "mirror", path, incoming=True
+            )
         if self.synq_authoritive:
             return
         if any(e.get("role") == "on_change_mirror" for e in self._synq_wasm().values()):
@@ -880,7 +908,7 @@ class SyncableObject:
 
 async def _await_ready(obj: SyncableObject, timeout: float | None) -> bool:
     """Wait for a mirror's state without blocking the event loop: on a worker thread, which
-    leaves handling the notices to the session (or handles them itself, on an executor)."""
+    leaves handling the notices to the session."""
     session = obj.synq_session
     return await asyncio.to_thread(
         session.wait, obj, obj._synq_ready, timeout or session.call_timeout

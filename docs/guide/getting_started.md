@@ -238,7 +238,7 @@ def on_value(value: int) -> None:
 mirror.events.value.connect(on_value)
 ```
 
-Callbacks run on the session's thread pool, not your main thread, or on your asyncio loop if you
+Callbacks run on the session's native driver thread, or on your asyncio loop if you
 give the session one (see [Where callbacks run](callbacks.md#where-callbacks-run)).
 :::
 

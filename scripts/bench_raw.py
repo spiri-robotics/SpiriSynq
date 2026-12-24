@@ -5,8 +5,8 @@ in RAM. Each reported number is the median of five warmed batches. Writes wait
 for each acknowledgement. Reads consume replies as they arrive.
 """
 
-import os
-from collections.abc import AsyncIterator
+import random
+from collections.abc import AsyncIterator, Iterator
 from contextlib import closing
 from dataclasses import dataclass
 from statistics import median
@@ -17,7 +17,8 @@ from SpiriSynq.session import Session
 from SpiriSynq.syncable_objects import SyncableObject
 
 MIB = 1 << 20
-CHUNKS = tuple(os.urandom(MIB) for _ in range(64))
+_rng = random.Random(173)
+CHUNKS = tuple(_rng.randbytes(MIB) for _ in range(64))
 
 
 @dataclass
@@ -28,13 +29,21 @@ class Peer(SyncableObject):
     def ping(self) -> int:
         return 1
 
+    @remote_method
+    def add(self, x: int, y: int) -> int:
+        return x + y
+
+    @remote_method
+    def numbers(self, n: int) -> Iterator[int]:
+        yield from range(n)
+
     @remote_method_raw
-    async def write(self, query: Query) -> AsyncIterator[Reply]:
-        yield Reply.encode(len(query.payload))
+    def write(self, query: Query) -> Reply:
+        return Reply.encode(len(query.payload))
 
     @write.before_call
-    async def write(self, call: Call, data: bytes) -> None:
-        await call.send(data, encoding="zenoh/bytes", attachment=b"offset")
+    def write(self, call: Call, data: bytes) -> None:
+        call.send_sync(data, encoding="zenoh/bytes", attachment=b"offset")
 
     @remote_method_raw
     async def hooked(self, query: Query) -> AsyncIterator[Reply]:

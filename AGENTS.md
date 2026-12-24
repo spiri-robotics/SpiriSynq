@@ -87,8 +87,8 @@ with `uv` (`uv.lock` is committed). Generated from the SpiriProjectTemplates cop
 - `rust/`: the core: `spirisynq-core` (the engine, sans I/O), `spirisynq-zenoh` (runs it over
   zenoh), `spirisynq-schema`, `spirisynq-yaml`, `spirisynq-extism` (WASM), and
   `spirisynq-python`, the extension module `SpiriSynq._core`.
-- `src/SpiriSynq/session.py`: `Session` (a `_core.Node`, a pump thread, and a strand per object
-  that delivers its notices in order on the session's executor or asyncio loop) and
+- `src/SpiriSynq/session.py`: `Session` (a `_core.Node`, a native driver, and a strand per object
+  that delivers its notices in order on the driver or asyncio loop) and
   `current_session` (`session.as_default()` for scoped defaults);
   the default session opens on first use.
 - `src/SpiriSynq/syncable_objects.py`: `SyncableObject` and `SubSyncableDataclass`.
